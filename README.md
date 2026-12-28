@@ -24,7 +24,7 @@ It's designed around how people actually train: logging sets and reps as you go,
 - **Bodyweight defaults** — pullups, pushups and crunches start as bodyweight automatically.
 - **Copy a previous workout** to today with one tap — the same exercises and complexes in the same order, with as many empty sets as you did, at the weights you used.
 - **Workout notes & duration** — free-text notes and an optional session duration, both auto-saved as you type. Skip the duration on greasing-the-groove days and it won't skew your averages.
-- **Session stopwatch** — start it when you begin; it keeps counting through tab switches and a locked screen, and fills in the duration when you stop it or submit.
+- **Session stopwatch** — start it when you begin; it keeps counting through tab switches and a locked screen, can be paused and resumed (paused time isn't counted), and fills in the duration when you stop it or submit.
 - **Timed exercises** — planks, hangs and carries are logged in seconds instead of reps (switch any exercise from its ⋯ menu). Each set can be timed with its own start/stop button.
 - **Difficulty rating** — rate each workout Easy, Moderate, Hard or Brutal at the end. The rating colours the heatmap, the week dots and the feed.
 - **Reorderable** — drag exercises and complexes by their six-dot handle to match your session order.

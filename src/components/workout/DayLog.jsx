@@ -44,7 +44,7 @@ export default function DayLog({
   onDateChange,
   onReorderItems,
   onToggleAux,
-  stopwatch,            // { startedAt, canStart, onStart, onOpen } for the session stopwatch
+  stopwatch,            // { clock, paused, canStart, onStart, onOpen } for the session stopwatch
 }) {
   const { date, difficulty, durationMinutes, notes, exercises, complexes = [], submitted } = state
   const [showComplexPicker, setShowComplexPicker] = useState(false)
@@ -296,13 +296,14 @@ export default function DayLog({
             Session duration
           </label>
           {/* Time the session instead of typing it; Submit stops a running stopwatch */}
-          {stopwatch?.startedAt ? (
+          {stopwatch?.clock ? (
             <button
               type="button"
               onClick={stopwatch.onOpen}
-              className="text-xs font-semibold text-green-400 tabular-nums active:text-green-300"
+              className={`text-xs font-semibold tabular-nums
+                ${stopwatch.paused ? 'text-gray-400 active:text-gray-200' : 'text-green-400 active:text-green-300'}`}
             >
-              Stopwatch <StopwatchClock startedAt={stopwatch.startedAt} />
+              {stopwatch.paused ? 'Stopwatch paused' : 'Stopwatch'} <StopwatchClock clock={stopwatch.clock} />
             </button>
           ) : stopwatch?.canStart ? (
             <button

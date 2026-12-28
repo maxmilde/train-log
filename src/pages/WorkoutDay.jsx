@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
-import { ChevronLeft, Play, Timer as TimerIcon } from 'lucide-react'
+import { ChevronLeft, Play, Pause, Timer as TimerIcon } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import {
   getDayFull,
@@ -943,8 +943,8 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
       // Taken before empty sets are dropped, so a loaded exercise you skipped today
       // still counts as part of the workout (with the sets it was loaded with)
       const dayStructure = structureFromState(state.exercises, state.complexes)
-      // A running stopwatch ends here and becomes the duration
-      const durationMinutes = (stopwatchRef.current.running ? stopwatchRef.current.stop() : null) ?? state.durationMinutes
+      // A started stopwatch (running or paused) ends here and becomes the duration
+      const durationMinutes = (stopwatchRef.current.active ? stopwatchRef.current.stop() : null) ?? state.durationMinutes
       // This writes duration and notes too, so a waiting save of them isn't needed
       if (metaTimerRef.current) { clearTimeout(metaTimerRef.current); metaTimerRef.current = null }
       const day = await upsertDay(user.id, {
@@ -1046,19 +1046,34 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
     )
   }
 
-  // Stopwatch chip in the top bar: start it on today's unsubmitted day, or see it run
+  // Stopwatch chip in the top bar: start it on today's unsubmitted day; once started,
+  // the time opens its dialog and the button beside it pauses or resumes
   const isToday = date === toDateStr(new Date())
-  const stopwatchChip = stopwatch.running ? (
-    <button
-      type="button"
-      onClick={() => setShowStopwatch(true)}
-      className="flex items-center gap-1.5 rounded-full px-3 py-1.5 bg-green-600 text-white
-                 text-xs font-semibold tabular-nums active:bg-green-500"
-      aria-label="Stopwatch running"
+  const stopwatchChip = stopwatch.active ? (
+    <span
+      className={`flex items-center rounded-full text-xs font-semibold tabular-nums
+        ${stopwatch.paused ? 'bg-gray-700 text-gray-300' : 'bg-green-600 text-white'}`}
     >
-      <TimerIcon size={12} />
-      <StopwatchClock startedAt={stopwatch.startedAt} />
-    </button>
+      <button
+        type="button"
+        onClick={() => setShowStopwatch(true)}
+        className="flex items-center gap-1.5 pl-3 pr-2 min-h-[32px] active:opacity-70"
+        aria-label={stopwatch.paused ? 'Stopwatch paused' : 'Stopwatch running'}
+      >
+        <TimerIcon size={12} />
+        <StopwatchClock clock={stopwatch.clock} />
+      </button>
+      <button
+        type="button"
+        onClick={stopwatch.paused ? stopwatch.resume : stopwatch.pause}
+        className="pl-2 pr-3 min-h-[32px] flex items-center border-l border-white/20 active:opacity-70"
+        aria-label={stopwatch.paused ? 'Resume stopwatch' : 'Pause stopwatch'}
+      >
+        {stopwatch.paused
+          ? <Play size={11} fill="currentColor" />
+          : <Pause size={11} fill="currentColor" />}
+      </button>
+    </span>
   ) : (isToday && !state.submitted) ? (
     <button
       type="button"
@@ -1126,9 +1141,22 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
       {showStopwatch && (
         <Modal title="Session stopwatch" onClose={() => setShowStopwatch(false)}>
           <div className="p-4 space-y-3">
-            <p className="text-5xl font-mono font-bold text-center text-gray-100 tabular-nums py-2">
-              <StopwatchClock startedAt={stopwatch.startedAt} />
-            </p>
+            <div className="py-2 text-center">
+              <p className={`text-5xl font-mono font-bold tabular-nums ${stopwatch.paused ? 'text-gray-500' : 'text-gray-100'}`}>
+                <StopwatchClock clock={stopwatch.clock} />
+              </p>
+              <p className="text-xs text-gray-500 mt-1 h-4">{stopwatch.paused ? 'Paused' : ''}</p>
+            </div>
+            <button
+              type="button"
+              onClick={stopwatch.paused ? stopwatch.resume : stopwatch.pause}
+              className="w-full py-3 rounded-xl bg-gray-800 text-gray-100 text-sm font-semibold
+                         flex items-center justify-center gap-2 active:bg-gray-700"
+            >
+              {stopwatch.paused
+                ? <><Play size={13} fill="currentColor" /> Resume</>
+                : <><Pause size={13} fill="currentColor" /> Pause</>}
+            </button>
             <button
               type="button"
               onClick={stopStopwatch}
@@ -1138,20 +1166,13 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
             </button>
             <button
               type="button"
-              onClick={() => setShowStopwatch(false)}
-              className="w-full py-3 rounded-xl bg-gray-800 text-gray-200 text-sm font-medium active:bg-gray-700"
-            >
-              Keep running
-            </button>
-            <button
-              type="button"
               onClick={() => { stopwatch.discard(); setShowStopwatch(false) }}
               className="w-full py-2 text-red-400 text-sm active:text-red-300"
             >
               Discard
             </button>
             <p className="text-[11px] text-gray-500 text-center">
-              Submitting the workout stops it and fills in the duration for you.
+              Paused time isn't counted. Submitting the workout stops it and fills in the duration for you.
             </p>
           </div>
         </Modal>
@@ -1218,7 +1239,8 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
           onDeleteDay={handleDeleteDay}
           onDateChange={handleDateChange}
           stopwatch={{
-            startedAt: stopwatch.startedAt,
+            clock: stopwatch.clock,
+            paused: stopwatch.paused,
             canStart: isToday && !state.submitted,
             onStart: stopwatch.start,
             onOpen: () => setShowStopwatch(true),
