@@ -8,6 +8,7 @@ import {
   Legend,
   LineElement,
   PointElement,
+  LineController,
 } from 'chart.js'
 
 ChartJS.register(
@@ -18,5 +19,7 @@ ChartJS.register(
   Tooltip,
   Legend,
   LineElement,
-  PointElement
+  PointElement,
+  // For a line drawn over bars (exercise progress)
+  LineController
 )

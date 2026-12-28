@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
-import { ClipboardList, Download, Save, X, Trash2, Trophy, Pencil } from 'lucide-react'
+import { ClipboardList, Download, Save, Trash2, Trophy, Pencil } from 'lucide-react'
+import ActionMenu from './ActionMenu'
+import { formatDay } from '../../lib/utils'
 import { useAuth } from '../../context/AuthContext'
 import { getWorkoutTemplates, deleteWorkoutTemplate } from '../../lib/db'
 import Modal from './Modal'
@@ -23,48 +25,37 @@ export default function WorkoutTemplateBar({
     const sessions = templateInfo?.sessions ?? 0
     return (
       <>
-        <div className="bg-gray-800 rounded-2xl px-4 py-3 border border-yellow-900/40 flex items-center gap-3">
-          <ClipboardList size={16} className="text-yellow-500 flex-shrink-0" />
+        <div className="bg-gray-800 rounded-2xl pl-4 pr-2 py-2.5 border border-yellow-900/40 flex items-start gap-3">
+          <ClipboardList size={16} className="text-yellow-500 flex-shrink-0 mt-0.5" />
+          {/* The name and the line under it wrap instead of being cut off */}
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-gray-100 truncate">
+            <p className="text-sm font-semibold text-gray-100 break-words">
               {templateInfo?.name ?? 'Saved workout'}
             </p>
-            <p className="text-[11px] text-gray-500 mt-0.5 flex items-center gap-1 truncate">
+            <p className="text-[11px] text-gray-500 mt-0.5">
               {sessions > 0 ? (
                 <>
-                  <Trophy size={10} className="text-yellow-600" />
-                  Grey targets: best per weight · {sessions} logged
+                  <Trophy size={10} className="text-yellow-600 inline mr-1 -mt-0.5" />
+                  Grey numbers are your best per weight · {sessions} session{sessions !== 1 ? 's' : ''}
                 </>
               ) : (
                 'First session of this workout'
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setModal('edit')}
-            className="p-1.5 text-gray-500 active:text-gray-300"
-            aria-label="Edit saved workout"
-          >
-            <Pencil size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setModal('save')}
-            className="text-[11px] text-gray-400 active:text-gray-200 px-2 py-1"
-          >
-            Change
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('Stop linking this day to the saved workout? Your logged sets stay.')) onUnlink()
-            }}
-            className="p-1 text-gray-600 active:text-gray-400"
-            aria-label="Unlink saved workout"
-          >
-            <X size={16} />
-          </button>
+          <ActionMenu
+            label="Saved workout options"
+            items={[
+              { label: 'Edit its exercises', onClick: () => setModal('edit') },
+              { label: 'Link to another saved workout', onClick: () => setModal('save') },
+              {
+                label: 'Unlink from this day',
+                onClick: () => {
+                  if (window.confirm('Stop linking this day to the saved workout? Your logged sets stay.')) onUnlink()
+                },
+              },
+            ]}
+          />
         </div>
         {modal === 'save' && (
           <SaveModal initialName={templateInfo?.name ?? ''} hasAux={hasAux} onSave={onSave} onClose={() => setModal(null)} />
@@ -193,7 +184,7 @@ function LoadModal({ onLoad, onClose }) {
               <p className="text-[11px] text-gray-500 mt-0.5">
                 {busyId === t.id
                   ? 'Loading…'
-                  : `${t.sessions} session${t.sessions !== 1 ? 's' : ''}${t.lastDate ? ` · last ${t.lastDate}` : ''}`}
+                  : `${t.sessions} session${t.sessions !== 1 ? 's' : ''}${t.lastDate ? ` · last ${formatDay(t.lastDate)}` : ''}`}
               </p>
             </button>
             <button

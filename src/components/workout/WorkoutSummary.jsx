@@ -1,9 +1,13 @@
-import { Trophy, Clock, TrendingUp, TrendingDown, Minus } from 'lucide-react'
-import { weightLabelFor, repsAreParSide, effectiveSetWeight, formatSeconds, setAmount } from '../../lib/utils'
+import { useState } from 'react'
+import { Trophy, Clock, TrendingUp, TrendingDown, Minus, ChevronDown, ChevronUp } from 'lucide-react'
+import {
+  weightLabelFor, repsAreParSide, effectiveSetWeight, formatSeconds, setAmount, formatHoursMinutes,
+} from '../../lib/utils'
 import { exerciseTotalsForState } from '../../lib/workoutTemplates'
 import DayMuscles from '../muscles/DayMuscles'
 
 export default function WorkoutSummary({ exercises, complexes = [], durationMinutes, templateInfo }) {
+  const [showMuscles, setShowMuscles] = useState(false)
   const hasWork = (exercises && exercises.length > 0) || (complexes && complexes.length > 0)
   if (!hasWork) return null
 
@@ -62,13 +66,7 @@ export default function WorkoutSummary({ exercises, complexes = [], durationMinu
     return `${g.totalReps}`
   }
 
-  function formatDuration(mins) {
-    if (!mins) return null
-    const h = Math.floor(mins / 60)
-    const m = mins % 60
-    if (h > 0) return `${h}:${m.toString().padStart(2, '0')}`
-    return `${m} min`
-  }
+  const formatDuration = (mins) => (mins ? formatHoursMinutes(mins) : null)
 
   return (
     <div className="bg-gray-800 rounded-2xl p-4 space-y-3">
@@ -99,9 +97,24 @@ export default function WorkoutSummary({ exercises, complexes = [], durationMinu
         </div>
       )}
 
-      <div className="pt-3 border-t border-gray-700 space-y-2">
-        <p className="text-[10px] text-gray-500 uppercase tracking-wider">Muscles trained</p>
-        <DayMuscles exercises={exercises} complexes={complexes} />
+      {/* Folded by default: it's a screen and a half tall */}
+      <div className="pt-2 border-t border-gray-700">
+        <button
+          type="button"
+          onClick={() => setShowMuscles(v => !v)}
+          aria-expanded={showMuscles}
+          className="w-full flex items-center justify-between py-1.5"
+        >
+          <span className="text-[10px] text-gray-500 uppercase tracking-wider">Muscles trained</span>
+          {showMuscles
+            ? <ChevronUp size={16} className="text-gray-500" />
+            : <ChevronDown size={16} className="text-gray-500" />}
+        </button>
+        {showMuscles && (
+          <div className="pt-1">
+            <DayMuscles exercises={exercises} complexes={complexes} />
+          </div>
+        )}
       </div>
 
       {templateInfo?.sessions > 0 && (

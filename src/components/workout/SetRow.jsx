@@ -15,6 +15,9 @@ export default function SetRow({
   ghostReps,            // grey target from a saved workout's best session (optional)
   exerciseWeightType,   // exercise default — used only as initial fallback
   exerciseWeightKg,     // exercise default — used only as initial fallback
+  showRounds = true,    // the ×N chip (hidden until the exercise uses rounds)
+  showWeight = true,    // the weight controls (hidden while every set is bodyweight)
+  toggleSpace = true,   // keep the 1×/2× column's width on rows without a toggle
   onUpdate,
   onDelete,
 }) {
@@ -78,6 +81,7 @@ export default function SetRow({
   // Weight vest is its own type: plain reps, no 1×/2× toggle
   const isVest = isVestType(effectiveType)
   const rounds = set.rounds ?? 1
+  const roundsChip = showRounds || rounds > 1
 
   function bumpRounds(delta) {
     const next = Math.max(1, Math.min(999, rounds + delta))
@@ -114,13 +118,13 @@ export default function SetRow({
           onBlur={handleBlur}
           placeholder={holdStart ? '' : placeholder}
           className={`w-full rounded-lg bg-gray-900 border
-                     ${timed ? 'pl-10' : 'pl-3'} pr-10 py-2.5 text-center text-base min-h-[44px] placeholder-gray-600
+                     ${timed ? 'pl-10' : 'pl-3'} ${roundsChip ? 'pr-10' : timed ? 'pr-10' : 'pr-3'} py-2 text-center text-base min-h-[40px] placeholder-gray-600
                      focus:outline-none focus:border-green-500 transition-colors
                      ${holdStart ? 'border-green-600' : 'border-gray-700'}
                      ${overlay ? 'text-transparent' : beatGhost ? 'text-green-400' : 'text-gray-100'}`}
         />
         {overlay && (
-          <span className={`absolute inset-y-0 ${timed ? 'left-10' : 'left-3'} right-10 flex items-center justify-center text-base
+          <span className={`absolute inset-y-0 ${timed ? 'left-10' : 'left-3'} ${roundsChip || timed ? 'right-10' : 'right-3'} flex items-center justify-center text-base
                             pointer-events-none tabular-nums
                             ${holdStart || beatGhost ? 'text-green-400' : 'text-gray-100'}`}>
             {overlay}
@@ -139,7 +143,7 @@ export default function SetRow({
           </button>
         )}
         {/* Rounds badge */}
-        <button
+        {roundsChip && <button
           type="button"
           onClick={(e) => { e.stopPropagation(); setShowRoundsPicker(v => !v) }}
           className={`absolute top-1/2 -translate-y-1/2 right-1 px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors min-w-[28px]
@@ -149,7 +153,7 @@ export default function SetRow({
           aria-label="Set rounds"
         >
           ×{rounds}
-        </button>
+        </button>}
         {showRoundsPicker && (
           <>
             <button
@@ -192,20 +196,23 @@ export default function SetRow({
         )}
       </div>
 
-      <WeightControls
-        type={effectiveType}
-        kg={effectiveWeight}
-        isBW={setIsBW}
-        isVest={isVest}
-        onChange={onUpdate}
-      />
+      {showWeight && (
+        <WeightControls
+          type={effectiveType}
+          kg={effectiveWeight}
+          isBW={setIsBW}
+          isVest={isVest}
+          toggleSpace={toggleSpace}
+          onChange={onUpdate}
+        />
+      )}
 
       {/* Delete */}
       <button
         type="button"
         onClick={onDelete}
         className="p-2 text-gray-700 hover:text-red-400 active:text-red-500
-                   min-h-[44px] min-w-[36px] flex items-center justify-center
+                   min-h-[40px] min-w-[36px] flex items-center justify-center
                    transition-colors flex-shrink-0"
         aria-label="Delete set"
       >

@@ -18,15 +18,16 @@ export default function YearHeatmap({ year, dayMap }) {
   const scrollRef = useRef(null)
   const todayColRef = useRef(null)
 
-  // Centre the current week horizontally on mount. Set scrollLeft directly rather
-  // than scrollIntoView so the page itself never jumps vertically.
+  // Start with the current week at the right edge (one empty week after it), so the
+  // view is filled with what you've done instead of the future. Set scrollLeft directly
+  // rather than scrollIntoView so the page itself never jumps vertically.
   useEffect(() => {
     const container = scrollRef.current
     const col = todayColRef.current
     if (!container) return
     // A year that today isn't in starts at January
     if (!col) { container.scrollLeft = 0; return }
-    const target = col.offsetLeft - (container.clientWidth / 2) + (col.offsetWidth / 2)
+    const target = col.offsetLeft + col.offsetWidth * 2 - container.clientWidth
     container.scrollLeft = Math.max(0, target)
   }, [year])
 
@@ -58,7 +59,8 @@ export default function YearHeatmap({ year, dayMap }) {
 
           {/* Grid: DOW labels + week columns */}
           <div className="flex gap-0">
-            <div className="flex flex-col gap-[2px] mr-1">
+            {/* Weekday letters stay put while the weeks scroll under them */}
+            <div className="flex flex-col gap-[2px] pr-1 sticky left-0 z-10 bg-gray-900">
               {DOW.map((l, i) => (
                 <div key={i} className="h-[11px] w-4 flex items-center">
                   <span className="text-[8px] text-gray-600 leading-none">{i % 2 === 0 ? l : ''}</span>

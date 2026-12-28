@@ -26,6 +26,24 @@ export function toLocalDate(value) {
   return new Date(value)
 }
 
+// ── DATES AND DURATIONS FOR DISPLAY ───────────────────────────────────────────
+// One style everywhere: "28 Dec", with the year only when it isn't this year
+// ("28 Dec 2025"), and the weekday in front where it helps ("Mon 28 Dec").
+export function formatDay(value, { weekday = false } = {}) {
+  if (!value) return ''
+  const d = value instanceof Date ? value : toLocalDate(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const thisYear = d.getFullYear() === new Date().getFullYear()
+  return format(d, `${weekday ? 'EEE ' : ''}d MMM${thisYear ? '' : ' yyyy'}`)
+}
+
+// 5527 minutes -> "92 h 07 min"; under an hour -> "45 min"
+export function formatHoursMinutes(totalMinutes) {
+  const mins = Math.max(0, Math.round(totalMinutes ?? 0))
+  if (mins < 60) return `${mins} min`
+  return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, '0')} min`
+}
+
 // Ids are made on the phone, so a new set can show at once and be saved in the background
 export function newId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
@@ -305,14 +323,11 @@ export function shiftPeriod(granularity, refDate, delta) {
 export function formatPeriodLabel(granularity, refDate) {
   const start = getPeriodStart(granularity, refDate)
   const end   = getPeriodEnd(granularity, refDate)
-  if (granularity === 'day') {
-    return format(start, 'EEE, MMM d, yyyy')
-  }
+  if (granularity === 'day') return formatDay(start, { weekday: true })
   if (granularity === 'week') {
-    if (start.getMonth() === end.getMonth()) {
-      return `${format(start, 'MMM d')} – ${format(end, 'd, yyyy')}`
-    }
-    return `${format(start, 'MMM d')} – ${format(end, 'MMM d, yyyy')}`
+    // "14 – 20 Dec", or "28 Dec – 3 Jan 2027" across a month
+    const from = start.getMonth() === end.getMonth() ? format(start, 'd') : format(start, 'd MMM')
+    return `${from} – ${formatDay(end)}`
   }
   return format(start, 'MMMM yyyy')
 }
@@ -320,9 +335,8 @@ export function formatPeriodLabel(granularity, refDate) {
 // Short label for chart axes — e.g. 'Nov 4', 'W44', 'Nov'
 export function formatPeriodShort(granularity, refDate) {
   const start = getPeriodStart(granularity, refDate)
-  if (granularity === 'day')   return format(start, 'MMM d')
-  if (granularity === 'week')  return format(start, 'MMM d')
-  return format(start, 'MMM')
+  if (granularity === 'month') return format(start, 'MMM')
+  return format(start, 'd MMM')
 }
 
 export function formatTime(totalSeconds) {
@@ -359,7 +373,7 @@ export function buildWeeklyDuration(days) {
   workoutDays.forEach(d => {
     const date = parseDateStr(d.date)
     const weekStart = startOfWeek(date, { weekStartsOn: 1 })
-    const key = format(weekStart, 'MMM d')
+    const key = format(weekStart, 'd MMM')
     weekMap[key] = (weekMap[key] ?? 0) + d.duration_minutes
   })
   return { labels: Object.keys(weekMap), values: Object.values(weekMap) }

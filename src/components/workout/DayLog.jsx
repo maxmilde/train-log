@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Clock, Plus, Send, Trash2, CheckCircle, MessageSquare, Layers, Play } from 'lucide-react'
+import { Clock, Plus, Send, CheckCircle, MessageSquare, Layers, Play } from 'lucide-react'
+import ActionMenu from './ActionMenu'
 import { StopwatchClock } from '../../hooks/useStopwatch'
 import ExerciseRow from './ExerciseRow'
 import ComplexRow from './ComplexRow'
@@ -42,6 +43,7 @@ export default function DayLog({
   onDeleteDay,
   onDateChange,
   onReorderItems,
+  onToggleAux,
   stopwatch,            // { startedAt, canStart, onStart, onOpen } for the session stopwatch
 }) {
   const { date, difficulty, durationMinutes, notes, exercises, complexes = [], submitted } = state
@@ -49,8 +51,9 @@ export default function DayLog({
   const ghosts = templateInfo?.ghosts
 
   const dateObj = new Date(date + 'T00:00:00')
+  // "Fri 18 December": short weekday so the longest dates still fit on one line
   const dateLabel = dateObj.toLocaleDateString('en-GB', {
-    weekday: 'long', day: 'numeric', month: 'long'
+    weekday: 'short', day: 'numeric', month: 'long'
   })
 
   const accentBorder = 'hover:border-green-600 hover:text-green-400'
@@ -109,15 +112,15 @@ export default function DayLog({
   return (
     <div className="px-4 pt-4 pb-8 space-y-4">
       {/* Date header — tappable to pick a different date */}
-      <div className="flex items-center justify-between">
-        <div className="relative">
+      <div className="flex items-center justify-between gap-2">
+        <div className="relative min-w-0">
           <button
             type="button"
             onClick={() => {
               const input = document.getElementById('daylog-date-picker')
               if (input) input.showPicker?.() || input.click()
             }}
-            className="text-xl font-bold text-gray-100 flex items-center gap-2"
+            className="text-xl font-bold text-gray-100 flex items-center gap-2 text-left whitespace-nowrap"
           >
             {dateLabel}
             <span className="text-gray-500 text-sm">▼</span>
@@ -133,12 +136,27 @@ export default function DayLog({
             className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
           />
         </div>
-        {submitted && (
-          <span className="flex items-center gap-1 text-xs text-green-400 bg-green-400/10 rounded-full px-2.5 py-1">
-            <CheckCircle size={12} />
-            Submitted
-          </span>
-        )}
+        <div className="flex items-center gap-1 flex-shrink-0 -mr-2">
+          {submitted && (
+            <span className="flex items-center gap-1 text-xs text-green-400 bg-green-400/10 rounded-full px-2.5 py-1">
+              <CheckCircle size={12} />
+              Submitted
+            </span>
+          )}
+          {/* Rare, destructive: kept out of the way of the Submit button */}
+          {state.dayId && (
+            <ActionMenu
+              label="Day options"
+              items={[{
+                label: 'Delete this day',
+                danger: true,
+                onClick: () => {
+                  if (window.confirm(`Delete everything logged for ${dateLabel}? This can't be undone.`)) onDeleteDay()
+                },
+              }]}
+            />
+          )}
+        </div>
       </div>
 
       {/* Saved workouts: load one, save this day, or show which one you're chasing */}
@@ -180,12 +198,12 @@ export default function DayLog({
                     exercise={item}
                     exerciseNames={exerciseNames}
                     dayId={state.dayId}
-                    date={date}
                     ghostByWeight={ghostById.get(id)}
                     dragHandle={showHandle ? handle : null}
                     onUpdate={patch => onUpdateExercise(item.id, patch)}
                     onDelete={() => onDeleteExercise(item.id)}
-                    onAddSet={() => onAddSet(item.id)}
+                    onAddSet={options => onAddSet(item.id, options)}
+                    onToggleAux={() => onToggleAux('exercise', item.id)}
                     onUpdateSet={(setId, patch) => onUpdateSet(item.id, setId, patch)}
                     onDeleteSet={setId => onDeleteSet(item.id, setId)}
                   />
@@ -363,7 +381,7 @@ export default function DayLog({
         </div>
       </div>
 
-      {/* Submit + Delete buttons */}
+      {/* Submit */}
       <div className="pt-2 space-y-3">
         {!submitted && (
           <button
@@ -389,22 +407,6 @@ export default function DayLog({
           >
             <Send size={14} />
             Update Submission
-          </button>
-        )}
-
-        {state.dayId && (
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm(`Delete everything logged for ${dateLabel}? This can't be undone.`)) onDeleteDay()
-            }}
-            className="w-full py-3 rounded-2xl border border-red-900/50
-                       text-red-400 text-sm font-medium
-                       flex items-center justify-center gap-2
-                       active:bg-red-900/20 transition-colors"
-          >
-            <Trash2 size={14} />
-            Delete This Day
           </button>
         )}
       </div>

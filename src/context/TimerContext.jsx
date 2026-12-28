@@ -10,6 +10,24 @@ const TICK_MS = 200
 // for a while the timer jumps ahead silently instead of reading out everything it missed.
 const CUE_WINDOW_MS = 1500
 
+// The last settings used are kept on this device, so the timer opens the way you left it
+const CONFIG_KEY = 'timer-config'
+function cleanConfig(raw) {
+  const secs = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) >= 1 ? Math.round(Number(v)) : fallback)
+  return {
+    workSecs: secs(raw?.workSecs, DEFAULTS.workSecs),
+    restSecs: secs(raw?.restSecs, DEFAULTS.restSecs),
+    rounds: secs(raw?.rounds, DEFAULTS.rounds),
+    mode: raw?.mode === MODE.EMOM ? MODE.EMOM : MODE.INTERVALS,
+  }
+}
+function readConfig() {
+  try { return cleanConfig(JSON.parse(localStorage.getItem(CONFIG_KEY))) } catch { return DEFAULTS }
+}
+function storeConfig(config) {
+  try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)) } catch { /* private mode */ }
+}
+
 const IDLE_CLOCK = { phase: PHASE.IDLE, round: 1, endsAt: null, leftMs: null, running: false }
 
 const TimerContext = createContext(null)
@@ -61,7 +79,7 @@ function emomCue() {
 }
 
 export function TimerProvider({ children }) {
-  const [config, setConfig] = useState(DEFAULTS)
+  const [config, setConfig] = useState(readConfig)
   // The timer runs on the clock, not on counted ticks: a running phase ends at `endsAt`
   // (a time of day), a paused one has `leftMs` to go. So it stays right when the phone
   // locks or the app is in the background, where ticks stop.
@@ -169,6 +187,7 @@ export function TimerProvider({ children }) {
     const next = { ...configRef.current, [field]: v }
     configRef.current = next
     setConfig(next)
+    storeConfig(next)
 
     const c = clockRef.current
     const deltaMs = (typeof v === 'number' && typeof old === 'number') ? (v - old) * 1000 : 0
@@ -179,6 +198,14 @@ export function TimerProvider({ children }) {
     if (c.running) applyClock({ ...c, endsAt: Math.max(Date.now() + 1000, c.endsAt + deltaMs) })
     else applyClock({ ...c, leftMs: Math.max(1000, (c.leftMs ?? 0) + deltaMs) })
   }, [applyClock])
+
+  // Load a whole preset at once (only offered while the timer isn't running)
+  const applyConfig = useCallback((raw) => {
+    const next = cleanConfig(raw)
+    configRef.current = next
+    setConfig(next)
+    storeConfig(next)
+  }, [])
 
   const { phase, running } = clock
   const remaining =
@@ -191,7 +218,7 @@ export function TimerProvider({ children }) {
   return (
     <TimerContext.Provider value={{
       config, phase, remaining, currentRound: clock.round, running, isActive, pulse,
-      start, pauseResume, reset, updateConfig,
+      start, pauseResume, reset, updateConfig, applyConfig,
       PHASE, MODE,
     }}>
       {children}

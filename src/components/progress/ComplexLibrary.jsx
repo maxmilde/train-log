@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react'
-import { ChevronDown, ChevronUp, Layers, Search, Trophy } from 'lucide-react'
+import { ChevronDown, ChevronUp, ChevronRight, Layers, Search, Trophy } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { getComplexTemplates } from '../../lib/db'
-import { weightLabelFor } from '../../lib/utils'
+import { weightLabelFor, formatDay } from '../../lib/utils'
 
 // Browse every complex you've done, grouped by structure (exercise order + reps),
 // with the full session history and best session for each.
-export default function ComplexLibrary() {
+// `chains` are the chains logged as ONE exercise ("Clean-Squat", set by set): they're
+// listed below the complexes and open their own exercise page.
+export default function ComplexLibrary({ chains = [], onOpenChain }) {
   const { user } = useAuth()
   const [templates, setTemplates] = useState(null)
   const [query, setQuery] = useState('')
@@ -31,6 +33,9 @@ export default function ComplexLibrary() {
   const visible = q
     ? templates.filter(t => t.exercises.some(e => e.name.toLowerCase().includes(q)))
     : templates
+  const visibleChains = q
+    ? chains.filter(c => c.name.toLowerCase().includes(q) || c.parts.some(p => p.name.toLowerCase().includes(q)))
+    : chains
 
   return (
     <div className="space-y-3">
@@ -47,12 +52,12 @@ export default function ComplexLibrary() {
         />
       </div>
 
-      {templates.length === 0 && (
+      {templates.length === 0 && chains.length === 0 && (
         <p className="text-gray-600 text-sm text-center py-12">
           No complexes yet. Submit a workout with a complex and it will show up here.
         </p>
       )}
-      {templates.length > 0 && visible.length === 0 && (
+      {templates.length + chains.length > 0 && visible.length + visibleChains.length === 0 && (
         <p className="text-gray-600 text-sm text-center py-8">No complexes with “{query}”</p>
       )}
 
@@ -71,12 +76,12 @@ export default function ComplexLibrary() {
                   {t.exercises.map(e => `${e.name} ${e.reps}`).join(' → ')}
                 </p>
                 <p className="text-[11px] text-gray-500 mt-1">
-                  {t.sessions.length} session{t.sessions.length !== 1 ? 's' : ''} · last {t.lastDate}
+                  {t.sessions.length} session{t.sessions.length !== 1 ? 's' : ''} · last {formatDay(t.lastDate)}
                 </p>
                 {t.best.totalReps > 0 && (
                   <p className="text-[11px] text-yellow-500 mt-0.5 flex items-center gap-1">
                     <Trophy size={10} />
-                    Best: {t.best.rounds} rounds · {t.best.totalReps} reps ({t.best.date})
+                    Best: {t.best.rounds} rounds · {t.best.totalReps} reps ({formatDay(t.best.date)})
                   </p>
                 )}
               </div>
@@ -90,7 +95,7 @@ export default function ComplexLibrary() {
                 {t.sessions.map((s, i) => (
                   <div key={i} className="bg-gray-900 rounded-lg px-3 py-2">
                     <div className="flex items-baseline justify-between">
-                      <p className="text-xs text-gray-200 font-medium">{s.date}</p>
+                      <p className="text-xs text-gray-200 font-medium">{formatDay(s.date, { weekday: true })}</p>
                       <p className="text-[11px] text-gray-500">
                         × {s.rounds} round{s.rounds !== 1 ? 's' : ''} = {s.totalReps} reps
                       </p>
@@ -112,6 +117,33 @@ export default function ComplexLibrary() {
           </div>
         )
       })}
+
+      {visibleChains.length > 0 && (
+        <div className="space-y-2 pt-2">
+          <p className="text-[10px] text-gray-500 uppercase tracking-wider px-1">
+            Logged as one exercise, set by set
+          </p>
+          {visibleChains.map(c => (
+            <button
+              key={c.name}
+              type="button"
+              onClick={() => onOpenChain?.(c.name)}
+              className="w-full text-left bg-gray-800 rounded-xl border border-purple-900/40 px-4 py-3
+                         flex items-start gap-3 active:bg-gray-700 transition-colors"
+            >
+              <Layers size={14} className="text-purple-400 mt-1 flex-shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-gray-100 font-medium break-words">{c.name}</p>
+                <p className="text-[11px] text-gray-400 mt-0.5">
+                  {c.parts.map(p => (p.reps > 1 ? `${p.name} ${p.reps}` : p.name)).join(' → ')}
+                </p>
+                <p className="text-[11px] text-gray-500 mt-0.5">{c.usage}</p>
+              </div>
+              <ChevronRight size={16} className="text-gray-600 mt-1 flex-shrink-0" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

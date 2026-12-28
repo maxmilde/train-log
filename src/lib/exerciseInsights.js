@@ -1,6 +1,6 @@
 // What the Log shows about an exercise's past: its personal best at the weight being
-// used, and what was done the last time. Both leave out the day being logged, so they
-// stay "the numbers to beat" while you work.
+// used. It leaves out the day being logged, so it stays "the number to beat" while
+// you work.
 //
 // sessions: from getExerciseSessions — [{ dayId, date, timed, sets: [{ amount,
 // multiplier, weightType, weightKg }] }], one entry per block of the exercise.
@@ -23,27 +23,4 @@ export function personalBest(sessions, { excludeDayId = null, timed = false, wei
   }
   if (dayTotals.size === 0) return null
   return { maxTotal: Math.max(...dayTotals.values()), maxSingle }
-}
-
-// The most recent earlier day it was done on, its sets grouped by weight in the order
-// they were done: { date, groups: [{ weightType, weightKg, sets: [{ amount, multiplier }] }] }
-export function lastSession(sessions, { beforeDate, excludeDayId = null, timed = false }) {
-  const earlier = (sessions ?? []).filter(s =>
-    s.dayId !== excludeDayId && s.timed === timed && s.date < beforeDate)
-  if (earlier.length === 0) return null
-  const date = earlier.reduce((latest, s) => (s.date > latest ? s.date : latest), earlier[0].date)
-
-  const groups = []
-  for (const session of earlier.filter(s => s.date === date)) {
-    for (const set of session.sets) {
-      const key = weightKey(set.weightType, set.weightKg)
-      let group = groups.find(g => g.key === key)
-      if (!group) {
-        group = { key, weightType: set.weightType, weightKg: set.weightKg, sets: [] }
-        groups.push(group)
-      }
-      group.sets.push({ amount: set.amount, multiplier: set.multiplier })
-    }
-  }
-  return { date, groups: groups.map(({ key, ...g }) => g) }
 }

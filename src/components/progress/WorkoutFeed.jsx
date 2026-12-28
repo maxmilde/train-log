@@ -4,8 +4,9 @@ import { useAuth } from '../../context/AuthContext'
 import { getWorkoutFeed, copyWorkoutToDate } from '../../lib/db'
 import {
   toDateStr, weightLabelFor, effectiveSetWeight, isWorkoutDay, dayDifficulty, difficultyFor, formatSeconds,
+  formatDay,
 } from '../../lib/utils'
-import { ChevronDown, ChevronUp, Copy } from 'lucide-react'
+import { ChevronDown, ChevronUp, Copy, Pencil } from 'lucide-react'
 
 const PAGE_SIZE = 20
 
@@ -24,7 +25,7 @@ export default function WorkoutFeed() {
     if (!user) return
     const today = toDateStr(new Date())
     const ok = window.confirm(
-      `Copy this workout (${count} exercise${count !== 1 ? 's' : ''}) from ${workout.date} to today?`
+      `Copy this workout (${count} exercise${count !== 1 ? 's' : ''}) from ${formatDay(workout.date)} to today?`
     )
     if (!ok) return
     setCopyingId(workout.id)
@@ -113,52 +114,66 @@ export default function WorkoutFeed() {
           (a.row.is_auxiliary ? 1 : 0) - (b.row.is_auxiliary ? 1 : 0) ||
           (a.row.display_order ?? 0) - (b.row.display_order ?? 0))
         const isOpen = expanded[w.id]
-        const dateObj = new Date(w.date + 'T00:00:00')
-        const dateLabel = dateObj.toLocaleDateString('en-GB', {
-          weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
-        })
         const totalExercises = exercises.length + complexes.length
         const isWorkout = isWorkoutDay(w)
         const diff = difficultyFor(dayDifficulty(w))
+        // What the day was, readable without opening it
+        const preview = items
+          .map(({ kind, row }) => (kind === 'exercise'
+            ? row.exercise_name
+            : row.exercises.map(e => e.exercise_name).filter(Boolean).join(' + ')))
+          .filter(Boolean)
+          .join(' · ')
+        const totalReps = allExercises.reduce((sum, ex) => {
+          if (ex.is_timed) return sum
+          const rounds = ex.complex_id ? (complexes.find(c => c.id === ex.complex_id)?.rounds ?? 1) : 1
+          return sum + (ex.exercise_sets ?? []).reduce((a, set) => a + (set.reps ?? 0) * (set.rounds ?? 1) * rounds, 0)
+        }, 0)
 
         return (
-          <button
-            key={w.id}
-            type="button"
-            onClick={() => toggleExpand(w.id)}
-            className="w-full text-left bg-gray-800 rounded-xl px-4 py-3 active:bg-gray-750 transition-colors"
-          >
-            {/* Summary row */}
-            <div className="flex items-start justify-between">
+          <div key={w.id} className="bg-gray-800 rounded-xl">
+            {/* Summary row: tap to open */}
+            <button
+              type="button"
+              onClick={() => toggleExpand(w.id)}
+              aria-expanded={!!isOpen}
+              className="w-full text-left px-4 py-3 flex items-start justify-between gap-2"
+            >
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <p className="text-sm font-medium text-gray-100">{dateLabel}</p>
+                  {/* The weekday is dropped for other years, where the year takes its room */}
+                  <p className="text-sm font-medium text-gray-100 whitespace-nowrap">
+                    {formatDay(w.date, { weekday: w.date.startsWith(`${new Date().getFullYear()}-`) })}
+                  </p>
                   {/* Difficulty badge in the same colour as the heatmap; unrated shows 'Workout' */}
                   <span className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
                     diff ? `${diff.bg} ${diff.onBg}` : 'bg-green-900/50 text-green-400'
                   }`}>
                     {diff ? diff.label : 'Workout'}
                   </span>
+                  <span className="text-xs text-gray-500 ml-auto flex-shrink-0 tabular-nums">
+                    {[totalReps > 0 && `${totalReps} reps`, w.duration_minutes && `${w.duration_minutes} min`]
+                      .filter(Boolean).join(' · ')}
+                  </span>
                 </div>
-                <p className="text-xs text-gray-500 mt-1">
-                  {totalExercises} exercise{totalExercises !== 1 ? 's' : ''}
-                  {w.duration_minutes ? ` · ${w.duration_minutes} min` : ''}
-                </p>
+                {!isOpen && preview && (
+                  <p className="text-xs text-gray-400 mt-1 line-clamp-2">{preview}</p>
+                )}
                 {/* One-line preview only while collapsed; the full note shows when expanded */}
                 {w.notes && !isOpen && (
-                  <p className="text-xs text-gray-400 mt-1 italic line-clamp-1">{w.notes}</p>
+                  <p className="text-xs text-gray-500 mt-1 italic line-clamp-1">{w.notes}</p>
                 )}
               </div>
               {isOpen ? (
-                <ChevronUp size={16} className="text-gray-600 mt-1 flex-shrink-0" />
+                <ChevronUp size={16} className="text-gray-600 mt-0.5 flex-shrink-0" />
               ) : (
-                <ChevronDown size={16} className="text-gray-600 mt-1 flex-shrink-0" />
+                <ChevronDown size={16} className="text-gray-600 mt-0.5 flex-shrink-0" />
               )}
-            </div>
+            </button>
 
             {/* Expanded detail */}
             {isOpen && (
-              <div className="mt-3 pt-3 border-t border-gray-700 space-y-2.5">
+              <div className="mx-4 pb-3 pt-3 border-t border-gray-700 space-y-2.5">
                 {w.notes && (
                   <p className="text-xs text-gray-400 italic">{w.notes}</p>
                 )}
@@ -166,37 +181,46 @@ export default function WorkoutFeed() {
                   ? <FeedExercise key={i} ex={row} amountOf={amountOf} />
                   : <FeedComplex key={i} cx={row} />
                 ))}
-                {/* Copy to today */}
-                {isWorkout && (exercises.length > 0 || complexes.length > 0) && (
-                  <div className="pt-2 border-t border-gray-700">
+                <div className="pt-2 border-t border-gray-700 flex gap-2">
+                  {/* The day itself, to look at or correct */}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/workout/${w.date}`)}
+                    className="flex-1 py-2.5 rounded-xl bg-gray-700 active:bg-gray-600
+                               text-sm text-gray-200 font-medium
+                               flex items-center justify-center gap-2"
+                  >
+                    <Pencil size={13} />
+                    Open in Log
+                  </button>
+                  {isWorkout && totalExercises > 0 && (
                     <button
                       type="button"
                       onClick={(e) => handleCopy(w, totalExercises, e)}
                       disabled={copyingId === w.id}
-                      className="w-full py-2.5 rounded-xl bg-gray-700 active:bg-gray-600
+                      className="flex-1 py-2.5 rounded-xl bg-gray-700 active:bg-gray-600
                                  text-sm text-gray-200 font-medium
                                  flex items-center justify-center gap-2 disabled:opacity-50"
                     >
-                      <Copy size={14} />
+                      <Copy size={13} />
                       {copyingId === w.id ? 'Copying…' : 'Copy to today'}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
-          </button>
+          </div>
         )
       })}
 
-      {/* Infinite scroll trigger */}
+      {/* Infinite scroll sentinel */}
       {hasMore && (
         <div ref={loaderRef} className="flex justify-center py-4">
           <div className="animate-spin h-5 w-5 rounded-full border-2 border-green-500 border-t-transparent" />
         </div>
       )}
-
       {!hasMore && workouts.length > 0 && (
-        <p className="text-center text-xs text-gray-700 py-4">That's all your workouts</p>
+        <p className="text-center text-xs text-gray-700 py-2">That's all your workouts</p>
       )}
     </div>
   )

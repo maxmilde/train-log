@@ -390,6 +390,23 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
     ))
   }, [state, persist])
 
+  // Move one item between the main workout and the auxiliary section (it lands at the
+  // end of the section it moves to)
+  const handleToggleAux = useCallback((kind, id) => {
+    const items = orderedDayItems(state.exercises, state.complexes)
+      .map(({ kind: k, item }) => ({ kind: k, id: item.id, isAux: !!item.isAux }))
+    const moved = items.find(e => e.kind === kind && e.id === id)
+    if (!moved) return
+    const rest = items.filter(e => e !== moved)
+    const target = { ...moved, isAux: !moved.isAux }
+    handleReorderItems([
+      ...rest.filter(e => !e.isAux),
+      ...(target.isAux ? [] : [target]),
+      ...rest.filter(e => e.isAux),
+      ...(target.isAux ? [target] : []),
+    ])
+  }, [state, handleReorderItems])
+
   // A new main item belongs above the auxiliary ones, but gets the highest order number.
   // Renumber so the stored order (which the Feed and copies follow) matches the screen.
   const keepMainAboveAux = useCallback((exercises, complexes) => {
@@ -773,7 +790,8 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
 
   // A new set shows at once (its id is made here) and is saved in the background
   const lastAddSetRef = useRef({ id: null, at: 0 })
-  const handleAddSet = useCallback(async (exerciseId) => {
+  // `repeat` fills the new set with the last one's reps (or seconds) and rounds
+  const handleAddSet = useCallback(async (exerciseId, { repeat = false } = {}) => {
     const ex = state.exercises.find(e => e.id === exerciseId)
     if (!ex) return
     // A double-tap adds one set, not two
@@ -800,6 +818,11 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
       // Rounds always start at 1 for a fresh set — user tracks rounds live
       rounds: 1,
     }
+    if (repeat && lastSet) {
+      newSet.reps = lastSet.reps ?? null
+      newSet.durationSeconds = lastSet.durationSeconds ?? null
+      newSet.rounds = lastSet.rounds ?? 1
+    }
     setState(prev => ({
       ...prev,
       exercises: prev.exercises.map(e =>
@@ -810,10 +833,12 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
       await upsertSet(user.id, exerciseId, {
         id:          newSet.id,
         set_number:  newSet.setNumber,
-        reps:        null,
+        reps:        newSet.reps,
+        // Only sent for a repeated hold, so plain sets never depend on that column
+        ...(newSet.durationSeconds != null ? { duration_seconds: newSet.durationSeconds } : {}),
         weight_kg:   newSet.weightKg ?? null,
         weight_type: newSet.weightType,
-        rounds:      1,
+        rounds:      newSet.rounds,
       })
     })
   }, [user, state, persist])
@@ -1172,6 +1197,7 @@ export default function WorkoutDayPage({ date, fromDashboard = false }) {
           onUpdateExercise={handleUpdateExercise}
           onDeleteExercise={handleDeleteExercise}
           onReorderItems={handleReorderItems}
+          onToggleAux={handleToggleAux}
           onAddSet={handleAddSet}
           onUpdateSet={handleUpdateSet}
           onDeleteSet={handleDeleteSet}

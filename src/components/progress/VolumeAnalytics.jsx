@@ -7,7 +7,8 @@ import { useMuscles } from '../../context/MuscleContext'
 import { muscleSets } from '../../lib/muscles'
 import MuscleCard from '../muscles/MuscleCard'
 import MuscleEditor from '../muscles/MuscleEditor'
-import { shiftPeriod, getPeriodKey, toDateStr } from '../../lib/utils'
+import { shiftPeriod, getPeriodKey, formatDay, weightLabelFor } from '../../lib/utils'
+import { compareWithBest } from '../../lib/volumeCompare'
 
 const GRANULARITIES = [
   { id: 'day',   label: 'Day' },
@@ -26,6 +27,29 @@ function bucketLabel(b) {
   if (b.isBW) return 'BW'
   if (b.type === 'vest') return 'Vest'
   return b.type === 'double' ? `2×${b.weight}kg` : `${b.weight}kg`
+}
+
+// "62% of your best week by Tuesday" / "75% of best week" / trophy
+function Comparison({ result, granularity, elapsed, detail, short = false }) {
+  if (!result) return null
+  const your = short ? '' : 'your '
+  if (result.kind === 'best') {
+    return (
+      <span className="text-yellow-500 font-semibold flex items-center gap-1">
+        <Trophy size={short ? 11 : 14} /> New best {granularity}!
+      </span>
+    )
+  }
+  if (result.kind === 'ahead') {
+    return <span className="text-green-400">Ahead of {your}best {granularity}, which had nothing by {elapsed.label}</span>
+  }
+  const good = result.pct >= (result.kind === 'pace' ? 100 : 90)
+  return (
+    <span className={good ? 'text-green-400' : short ? 'text-gray-500' : 'text-gray-400'}>
+      {result.pct}% of {your}best {granularity}{result.kind === 'pace' ? ` by ${elapsed.label}` : ''}
+      {detail && <span className="text-gray-500"> ({detail})</span>}
+    </span>
+  )
 }
 
 export default function VolumeAnalytics() {
@@ -78,12 +102,19 @@ export default function VolumeAnalytics() {
   }
   if (!data) return null
 
-  const { totals, bestEver, chart, exercises } = data
-  const bestMetric = bestEver.load > 0 ? bestEver.load : bestEver.reps
-  const currentMetric = totals.load > 0 ? totals.load : totals.reps
-  const pctOfBest = bestMetric > 0 ? Math.round((currentMetric / bestMetric) * 100) : 0
-  const isBestEver = pctOfBest >= 100 && currentMetric > 0
+  const { totals, bestEver, chart, exercises, elapsed } = data
+  // Load when there is any, reps for an all-bodyweight history
   const useLoad = totals.load > 0 || (bestEver.load ?? 0) > 0
+  const metric = (t) => (useLoad ? t?.load : t?.reps) ?? 0
+  const fmtMetric = (n) => (useLoad ? `${fmtLoad(n)} load` : `${n} reps`)
+  const overall = compareWithBest({
+    current: metric(totals), best: metric(bestEver), bestByNow: metric(bestEver.byNow), running: !!elapsed,
+  })
+  const overallDetail = overall?.kind === 'pace'
+    ? `it had ${fmtMetric(metric(bestEver.byNow))} by then, ${fmtMetric(metric(bestEver))} in all · ${granularity} of ${formatDay(bestEver.date)}`
+    : overall?.kind === 'full'
+      ? `${fmtMetric(metric(bestEver))}, ${granularity} of ${formatDay(bestEver.date)}`
+      : null
 
   return (
     <div className="space-y-4">
@@ -152,32 +183,10 @@ export default function VolumeAnalytics() {
         <p className="text-xs text-gray-500">
           {totals.sessions} session{totals.sessions !== 1 ? 's' : ''}
         </p>
-        {bestMetric > 0 && (
-          <div className="flex items-center gap-1.5 pt-1">
-            {isBestEver ? (
-              <>
-                <Trophy size={14} className="text-yellow-500" />
-                <span className="text-xs text-yellow-500 font-semibold">
-                  New best {granularity} {useLoad ? 'load' : 'reps'}!
-                </span>
-              </>
-            ) : (
-              <>
-                {pctOfBest >= 90 ? (
-                  <TrendingUp size={14} className="text-green-400" />
-                ) : (
-                  <TrendingDown size={14} className="text-gray-500" />
-                )}
-                <span className={`text-xs ${pctOfBest >= 90 ? 'text-green-400' : 'text-gray-400'}`}>
-                  {pctOfBest}% of your best {granularity} ever
-                  {' ('}
-                  {useLoad ? fmtLoad(bestEver.load) + ' load' : bestEver.reps + ' reps'}
-                  {bestEver.date ? `, ${granularity} of ${toDateStr(bestEver.date)}` : ''}
-                  {')'}
-                </span>
-              </>
-            )}
-          </div>
+        {overall && (
+          <p className="text-xs pt-1">
+            <Comparison result={overall} granularity={granularity} elapsed={elapsed} detail={overallDetail} />
+          </p>
         )}
       </div>
 
@@ -211,7 +220,7 @@ export default function VolumeAnalytics() {
       )}
 
       {exercises.map(ex => (
-        <ExerciseSection key={ex.name} exercise={ex} granularity={granularity} />
+        <ExerciseSection key={ex.name} exercise={ex} granularity={granularity} elapsed={elapsed} />
       ))}
     </div>
   )
@@ -236,82 +245,64 @@ function MuscleSection({ data, saved, periodName, onClassify }) {
   )
 }
 
-function ExerciseSection({ exercise, granularity }) {
-  const { name, totalReps, totalLoad, allBW, heaviest, buckets } = exercise
-  const useLoad = !allBW
+// One exercise in the period: its total on the name line, then a row per weight
+// (trend of the last 8 periods, reps at that weight, and how that compares with its best).
+function ExerciseSection({ exercise, granularity, elapsed }) {
+  const { name, totalReps, totalLoad, allBW, buckets } = exercise
+  const several = buckets.length > 1
 
   return (
-    <div className="bg-gray-800 rounded-2xl p-4 space-y-3">
-      <div>
-        <p className="text-sm font-semibold text-gray-100">{name}</p>
-        <div className="flex items-baseline gap-2 mt-0.5">
-          <span className="text-xs text-gray-400">
-            {totalReps} reps
-          </span>
-          {useLoad && (
-            <>
-              <span className="text-gray-700">·</span>
-              <span className="text-xs text-gray-400">
-                {fmtLoad(totalLoad)} load
-              </span>
-            </>
-          )}
-        </div>
-        {heaviest && (
-          <p className="text-[11px] text-purple-400 mt-1">
-            Heaviest this {granularity}: {heaviest.weight_type === 'double' ? `2×${heaviest.weight_kg}kg` : `${heaviest.weight_kg}kg`}
-          </p>
-        )}
+    <div className="bg-gray-800 rounded-2xl px-4 py-3 space-y-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="text-sm font-semibold text-gray-100 min-w-0 break-words">{name}</p>
+        <p className="text-xs text-gray-400 tabular-nums flex-shrink-0">
+          {totalReps} reps
+          {!allBW && <span className="text-gray-500"> · {fmtLoad(totalLoad)} load</span>}
+        </p>
       </div>
-
-      <div className="space-y-2 pt-1 border-t border-gray-700">
+      <div className="space-y-2">
         {buckets.map((b, i) => (
-          <BucketRow key={i} bucket={b} granularity={granularity} />
+          <BucketRow key={i} bucket={b} granularity={granularity} elapsed={elapsed} showReps={several} />
         ))}
       </div>
     </div>
   )
 }
 
-function BucketRow({ bucket, granularity }) {
-  const { isBW, currentReps, bestPeriodEver, bestDayInPeriod, isNewPB, sparkline } = bucket
+function BucketRow({ bucket, granularity, elapsed, showReps }) {
+  const { isBW, currentReps, bestPeriodEver, bestDayInPeriod, sparkline } = bucket
   const useLoad = !isBW
-  const currentMetric = useLoad ? bucket.currentLoad : currentReps
-  const bestMetric = useLoad ? bestPeriodEver.load : bestPeriodEver.reps
-  const pctOfBest = bestMetric > 0 ? Math.round((currentMetric / bestMetric) * 100) : 100
-  const showNew = isNewPB && currentMetric > 0
+  const metric = (t) => (useLoad ? t?.load : t?.reps) ?? 0
+  const bestMetric = metric(bestPeriodEver)
+  const result = compareWithBest({
+    current: useLoad ? bucket.currentLoad : currentReps,
+    best: bestMetric,
+    bestByNow: metric(bestPeriodEver.byNow),
+    running: !!elapsed,
+  })
+  const detail = result?.kind === 'full'
+    ? `${useLoad ? `${fmtLoad(bestPeriodEver.load)} load` : `${bestPeriodEver.reps} reps`}, ${formatDay(bestPeriodEver.date)}`
+    : null
+  // Worth a line only when the period's reps came from more than one day
+  const showBestDay = granularity !== 'day' && bucket.currentSessions > 1 && bestDayInPeriod.reps > 0
 
   return (
     <div>
       <div className="flex items-center gap-3">
-        <p className="text-sm text-gray-200 w-16 flex-shrink-0 font-medium">
-          {bucketLabel(bucket)}
-        </p>
+        <p className="text-xs text-blue-400 w-16 flex-shrink-0">{bucketLabel(bucket)}</p>
         <Sparkline data={sparkline} useLoad={useLoad} max={bestMetric} className="flex-1" />
-        <p className="text-sm text-gray-100 tabular-nums w-16 text-right">
-          {currentReps}
-        </p>
+        {showReps && <p className="text-sm text-gray-100 tabular-nums w-12 text-right">{currentReps}</p>}
       </div>
-      <div className="flex items-center gap-2 pl-16 mt-1">
-        {showNew ? (
-          <span className="text-[11px] text-yellow-500 font-semibold flex items-center gap-1">
-            <Trophy size={11} /> New PB!
+      <p className="text-[11px] pl-[76px] mt-1">
+        {result
+          ? <Comparison result={result} granularity={granularity} elapsed={elapsed} detail={detail} short />
+          : <span className="text-gray-600">first time at this weight</span>}
+        {showBestDay && (
+          <span className="text-gray-500">
+            {' · '}best day {bestDayInPeriod.reps} ({formatDay(bestDayInPeriod.date, { weekday: true })})
           </span>
-        ) : bestMetric > 0 ? (
-          <span className={`text-[11px] ${pctOfBest >= 90 ? 'text-green-400' : 'text-gray-500'}`}>
-            {pctOfBest}% of best {granularity} ({useLoad ? fmtLoad(bestPeriodEver.load) + ' load' : bestPeriodEver.reps + ' reps'}
-            {bestPeriodEver.date ? `, ${granularity} of ${toDateStr(bestPeriodEver.date)}` : ''})
-          </span>
-        ) : (
-          <span className="text-[11px] text-gray-600">(new)</span>
         )}
-      </div>
-      {/* Best single DAY inside this period — a day total, not a single set */}
-      {granularity !== 'day' && bestDayInPeriod.date && bestDayInPeriod.reps > 0 && (
-        <p className="text-[11px] text-gray-500 pl-16 mt-0.5">
-          best day this {granularity}: {bestDayInPeriod.reps} reps ({bestDayInPeriod.date})
-        </p>
-      )}
+      </p>
     </div>
   )
 }

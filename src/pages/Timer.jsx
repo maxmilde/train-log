@@ -1,12 +1,35 @@
 import { useEffect, useState } from 'react'
+import { Plus, X } from 'lucide-react'
 import { useTimer } from '../context/TimerContext'
 import { formatTime } from '../lib/utils'
+
+// Saved timer settings, kept on this device. Tap one to load it.
+const PRESETS_KEY = 'timer-presets'
+const MAX_PRESETS = 4
+function readPresets() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PRESETS_KEY))
+    return Array.isArray(list) ? list.slice(0, MAX_PRESETS) : []
+  } catch { return [] }
+}
+const presetLabel = (p) => (p.mode === 'emom'
+  ? `EMOM ${formatTime(p.workSecs)} × ${p.rounds}`
+  : `${p.workSecs}/${p.restSecs} × ${p.rounds}`)
+const samePreset = (a, b) =>
+  a.mode === b.mode && a.workSecs === b.workSecs && a.rounds === b.rounds &&
+  (a.mode === 'emom' || a.restSecs === b.restSecs)
 
 export default function TimerPage() {
   const {
     config, phase, remaining, currentRound, running, pulse,
-    start, pauseResume, reset, updateConfig, PHASE, MODE,
+    start, pauseResume, reset, updateConfig, applyConfig, PHASE, MODE,
   } = useTimer()
+
+  const [presets, setPresets] = useState(readPresets)
+  function savePresets(next) {
+    setPresets(next)
+    try { localStorage.setItem(PRESETS_KEY, JSON.stringify(next)) } catch { /* private mode */ }
+  }
 
   const isIdle = phase === PHASE.IDLE
   const isPre  = phase === PHASE.PRE
@@ -37,6 +60,10 @@ export default function TimerPage() {
     [PHASE.REST]: '#3b82f6',
     [PHASE.DONE]: '#eab308',
   }[phase]
+
+  // The whole session, start to finish (the 5-second lead-in not counted)
+  const totalSecs = config.rounds * (config.workSecs + (isEmom ? 0 : config.restSecs))
+  const currentSaved = presets.some(p => samePreset(p, config))
 
   const phaseLabel = isDone ? 'Done!'
     : isIdle ? 'Ready'
@@ -98,6 +125,53 @@ export default function TimerPage() {
               value={config.rounds}
               onChange={v => updateConfig('rounds', v)}
             />
+
+            <p className="text-xs text-gray-500 text-center tabular-nums">
+              {config.rounds} round{config.rounds !== 1 ? 's' : ''} · {formatTime(totalSecs)} in total
+            </p>
+
+            {/* Saved settings: tap to load, × to forget, + to keep the current ones */}
+            {isIdle && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {presets.map((p, i) => {
+                  const active = samePreset(p, config)
+                  return (
+                    <span
+                      key={i}
+                      className={`flex items-center rounded-full border text-xs tabular-nums
+                        ${active ? 'border-green-600 text-green-400' : 'border-gray-700 text-gray-300'}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyConfig(p)}
+                        className="pl-3 pr-1 py-2 active:opacity-70"
+                      >
+                        {presetLabel(p)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => savePresets(presets.filter((_, j) => j !== i))}
+                        className="pl-1 pr-2.5 py-2 text-gray-600 active:text-gray-300"
+                        aria-label={`Forget ${presetLabel(p)}`}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  )
+                })}
+                {!currentSaved && presets.length < MAX_PRESETS && (
+                  <button
+                    type="button"
+                    onClick={() => savePresets([...presets, { ...config }])}
+                    className="flex items-center gap-1 rounded-full border border-dashed border-gray-700
+                               px-3 py-2 text-xs text-gray-500 active:text-gray-300"
+                  >
+                    <Plus size={12} />
+                    Save these settings
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

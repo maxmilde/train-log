@@ -6,9 +6,11 @@ const WEIGHT_OPTIONS = [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32]
 // The 1×/2× toggle + weight chip (with its BW / Vest / kg picker) shared by normal
 // set rows and complex rows. `onChange` receives a { weightKg?, weightType } patch.
 // `compact` is the slightly smaller complex-row size.
-export default function WeightControls({ type, kg, isBW, isVest, onChange, compact = false }) {
+// `toggleSpace` keeps the 1×/2× column's width on rows that have no toggle, so rows line
+// up when some sets of an exercise are bodyweight and others aren't.
+export default function WeightControls({ type, kg, isBW, isVest, onChange, compact = false, toggleSpace = true }) {
   const [open, setOpen] = useState(false)
-  const height = compact ? 'min-h-[40px]' : 'min-h-[44px]'
+  const height = 'min-h-[40px]'
   const bg = compact ? 'bg-gray-800' : 'bg-gray-900'
 
   function pick(patch) {
@@ -47,10 +49,10 @@ export default function WeightControls({ type, kg, isBW, isVest, onChange, compa
             </button>
           ))}
         </div>
-      ) : (
+      ) : toggleSpace ? (
         // Reserve column space so rows stay aligned
         <div className="w-[46px] flex-shrink-0" />
-      )}
+      ) : null}
 
       {/* Weight chip — the picker always includes BW and the vest */}
       <div className="relative flex-shrink-0">

@@ -5,7 +5,7 @@ import {
   getSuggestionStats, createWorkoutFromSuggestions, getSuggestExcluded, saveSuggestExcluded,
 } from '../../lib/db'
 import { toDateStr, weightLabelFor } from '../../lib/utils'
-import { Sparkles, RefreshCw } from 'lucide-react'
+import { Sparkles, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
 
 // Exercises that should NOT be checked by default in the suggestion pool.
 // Matched case-insensitively against trimmed exercise names.
@@ -88,6 +88,7 @@ export default function WorkoutSuggest() {
   const [suggestions, setSuggestions] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [poolOpen, setPoolOpen] = useState(false)
   const lastResultKeyRef = useRef(null)
   // Excluded names that aren't in the current list (renamed or not logged lately) are
   // kept, so they stay excluded if they show up again
@@ -207,74 +208,94 @@ export default function WorkoutSuggest() {
     return <p className="text-gray-600 text-sm text-center py-12">Log some workouts first, then come back for suggestions.</p>
   }
 
-  return (
-    <div className="space-y-4">
-      <div className="bg-gray-800 rounded-xl p-4 space-y-2">
-        <div className="flex items-center gap-2">
-          <Sparkles size={14} className="text-purple-400" />
-          <h3 className="text-sm font-semibold text-gray-200">Workout Suggestions</h3>
-        </div>
-        <p className="text-xs text-gray-500">
-          Picks {stats.avgWorkoutSize} exercise{stats.avgWorkoutSize !== 1 ? 's' : ''} (your average) from your selected pool, prioritizing what you've done less in the last 30 days. Tap Suggest again for a different combo.
-        </p>
-      </div>
-
-      {/* Pool selector */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs text-gray-500 uppercase tracking-wider">Pool ({selectedPool.size}/{stats.exercises.length})</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={resetDefaults}
-              className="text-[11px] text-purple-400 active:text-purple-300"
-              title="Reset to default selection"
-            >Reset</button>
-            <button
-              type="button"
-              onClick={selectAll}
-              className="text-[11px] text-blue-400 active:text-blue-300"
-            >All</button>
-            <button
-              type="button"
-              onClick={selectNone}
-              className="text-[11px] text-gray-500 active:text-gray-400"
-            >None</button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {stats.exercises.map(ex => {
-            const selected = selectedPool.has(ex.name)
-            return (
-              <button
-                key={ex.name}
-                type="button"
-                onClick={() => togglePool(ex.name)}
-                className={`text-xs rounded-lg px-2.5 py-1.5 transition-colors
-                  ${selected
-                    ? 'bg-green-700 text-white'
-                    : 'bg-gray-800 text-gray-500 active:bg-gray-700'}`}
-              >
-                {ex.name}
-                <span className="ml-1.5 opacity-70 text-[10px]">{ex.recentSessions}×</span>
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Generate button */}
+  const poolSection = (
+    <div className="bg-gray-800 rounded-xl">
+      {/* The pool is set up once and rarely touched: folded away under the button */}
       <button
         type="button"
-        onClick={generate}
-        disabled={busy}
-        className="w-full py-3 rounded-xl bg-green-600 text-white text-sm font-semibold
-                   active:bg-green-500 disabled:opacity-50
-                   flex items-center justify-center gap-2"
+        onClick={() => setPoolOpen(v => !v)}
+        aria-expanded={poolOpen}
+        className="w-full flex items-center justify-between px-4 py-3 text-left"
       >
-        <RefreshCw size={14} />
-        {suggestions ? 'Suggest different' : 'Suggest'}
+        <span>
+          <span className="text-sm text-gray-200">Exercise pool</span>
+          <span className="block text-[11px] text-gray-500 mt-0.5">
+            Picking from {selectedPool.size} of {stats.exercises.length} exercises
+          </span>
+        </span>
+        {poolOpen ? <ChevronUp size={16} className="text-gray-500" /> : <ChevronDown size={16} className="text-gray-500" />}
       </button>
+      {poolOpen && (
+        <div className="px-4 pb-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-gray-500">Tap to leave an exercise in or out</span>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={resetDefaults}
+                className="text-[11px] text-purple-400 active:text-purple-300"
+                title="Reset to default selection"
+              >Reset</button>
+              <button
+                type="button"
+                onClick={selectAll}
+                className="text-[11px] text-blue-400 active:text-blue-300"
+              >All</button>
+              <button
+                type="button"
+                onClick={selectNone}
+                className="text-[11px] text-gray-500 active:text-gray-400"
+              >None</button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {stats.exercises.map(ex => {
+              const selected = selectedPool.has(ex.name)
+              return (
+                <button
+                  key={ex.name}
+                  type="button"
+                  onClick={() => togglePool(ex.name)}
+                  aria-pressed={selected}
+                  className={`text-xs rounded-lg px-2.5 py-1.5 transition-colors
+                    ${selected
+                      ? 'bg-green-700 text-white'
+                      : 'bg-gray-900 text-gray-500 active:bg-gray-700'}`}
+                >
+                  {ex.name}
+                  {ex.recentSessions > 0 && <span className="ml-1.5 opacity-70 text-[10px]">{ex.recentSessions}×</span>}
+                </button>
+              )
+            })}
+          </div>
+          <p className="text-[11px] text-gray-500">The small number is how often you did it in the last 30 days.</p>
+        </div>
+      )}
+    </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-gray-800 rounded-xl p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Sparkles size={14} className="text-purple-400" />
+          <h3 className="text-sm font-semibold text-gray-200">Suggest a workout</h3>
+        </div>
+        <p className="text-xs text-gray-500">
+          {stats.avgWorkoutSize} exercise{stats.avgWorkoutSize !== 1 ? 's' : ''} (your average) you've done least in the last 30 days.
+        </p>
+        <button
+          type="button"
+          onClick={generate}
+          disabled={busy}
+          className="w-full py-3 rounded-xl bg-green-600 text-white text-sm font-semibold
+                     active:bg-green-500 disabled:opacity-50
+                     flex items-center justify-center gap-2"
+        >
+          <RefreshCw size={14} />
+          {suggestions ? 'Suggest different' : 'Suggest'}
+        </button>
+      </div>
 
       {error && (
         <div className="bg-red-950 border border-red-900 rounded-xl px-4 py-3">
@@ -308,6 +329,8 @@ export default function WorkoutSuggest() {
           </button>
         </div>
       )}
+
+      {poolSection}
     </div>
   )
 }

@@ -1,15 +1,15 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { startOfWeek } from 'date-fns'
-import { BarChart2, Trophy, ChevronRight, ChevronLeft, Download } from 'lucide-react'
+import { ChevronRight, ChevronLeft, Settings } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import {
-  getDaysInRange, getFirstYear, getSettings, upsertSettings, getVolumeAnalytics, getExportData,
+  getDaysInRange, getFirstYear, getSettings, upsertSettings, getVolumeAnalytics,
 } from '../lib/db'
 import { calcGoalStats, isWorkoutDay, toDateStr } from '../lib/utils'
-import { buildExportRows, toCsv, saveCsvFile } from '../lib/exportCsv'
 import YearHeatmap from '../components/calendar/YearHeatmap'
 import GoalTracker from '../components/dashboard/GoalTracker'
+import SettingsSheet from '../components/dashboard/SettingsSheet'
 import DurationChart from '../components/dashboard/DurationChart'
 import MonthlyChart from '../components/progress/Charts'
 
@@ -22,7 +22,8 @@ export default function DashboardPage() {
   const [currentDays, setCurrentDays] = useState([])   // this year, plus the rest of this week
   const [pastYears, setPastYears] = useState({})       // year -> days, loaded when picked
   const [firstYear, setFirstYear] = useState(thisYear)
-  const [settings, setSettings]   = useState({ weekly_goal: 4 })
+  const [settings, setSettings]   = useState({ weekly_goal: null })   // null = no goal
+  const [showSettings, setShowSettings] = useState(false)
   const [loading, setLoading]     = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [weekVolume, setWeekVolume] = useState(null)
@@ -41,7 +42,7 @@ export default function DashboardPage() {
       getSettings(user.id),
     ]).then(([days, cfg]) => {
       setCurrentDays(days)
-      if (cfg) setSettings(prev => ({ ...prev, ...cfg, weekly_goal: cfg.weekly_goal ?? prev.weekly_goal }))
+      setSettings({ weekly_goal: cfg?.weekly_goal ?? null })
       setLoading(false)
     }).catch(err => {
       console.error('Dashboard load error:', err)
@@ -91,7 +92,6 @@ export default function DashboardPage() {
   const avgMin = workoutsWithDuration.length > 0
     ? Math.round(totalMins / workoutsWithDuration.length)
     : 0
-  const totalHM = `${Math.floor(totalMins / 60)}:${String(totalMins % 60).padStart(2, '0')}`
 
   if (loading) {
     return (
@@ -127,14 +127,30 @@ export default function DashboardPage() {
         style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}
       >
         <h1 className="text-xl font-bold text-gray-100">Train Log</h1>
+        <button
+          type="button"
+          onClick={() => setShowSettings(true)}
+          aria-label="Settings"
+          className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-gray-500 active:text-gray-200"
+        >
+          <Settings size={20} />
+        </button>
       </div>
 
-      {/* Goal tracker */}
+      {/* This week, month and year */}
       <GoalTracker
         stats={stats}
         weeklyGoal={settings.weekly_goal}
-        onGoalChange={handleGoalChange}
+        weekVolume={weekVolume}
+        onOpenVolume={() => navigate('/library')}
       />
+      {showSettings && (
+        <SettingsSheet
+          weeklyGoal={settings.weekly_goal}
+          onGoalChange={handleGoalChange}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
 
       {/* Divider */}
       <div className="mx-4 my-3 border-t border-gray-800" />
@@ -170,121 +186,40 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Volume teaser (this week) — links to Library › Volume */}
-      {weekVolume && weekVolume.totals.reps > 0 && (
-        <div className="px-4 mt-5">
-          <VolumeTeaser data={weekVolume} onClick={() => navigate('/library')} />
-        </div>
-      )}
-
-      {/* Duration section (moved from Progress > Duration) */}
-      <div className="px-4 mt-5 space-y-3">
-        <p className="text-xs text-gray-500 uppercase tracking-wider px-1">Duration · {viewYear}</p>
+      {/* Duration and workouts per month, for the year picked above */}
+      <div className="px-4 mt-5 space-y-3 pb-6">
+        <p className="text-xs text-gray-500 uppercase tracking-wider px-1">Trends · {viewYear}</p>
         <DurationChart days={yearDays} />
         <div className="grid grid-cols-2 gap-3">
-          <StatCard label="Total time" value={totalHM} unit="hours" />
-          <StatCard label="Avg duration" value={avgMin} unit="min / session" />
+          <StatCard label="Total time">
+            <Amount value={Math.floor(totalMins / 60)} unit="h" />{' '}
+            <Amount value={String(totalMins % 60).padStart(2, '0')} unit="min" />
+          </StatCard>
+          <StatCard label="Average session">
+            <Amount value={avgMin} unit="min" />
+          </StatCard>
         </div>
-      </div>
-
-      {/* Monthly section (moved from Progress > Monthly) */}
-      <div className="px-4 mt-5 space-y-3">
-        <p className="text-xs text-gray-500 uppercase tracking-wider px-1">Monthly</p>
         <MonthlyChart days={yearDays} year={viewYear} />
       </div>
-
-      <div className="px-4 mt-5 pb-6">
-        <ExportData userId={user.id} />
-      </div>
     </div>
   )
 }
 
-// Download everything as a spreadsheet. Two taps on purpose: the first gathers the data,
-// the second hands the finished file to the phone (which only allows that from a tap).
-function ExportData({ userId }) {
-  const [state, setState] = useState({ step: 'idle' })   // idle | loading | ready | error
-
-  async function prepare() {
-    setState({ step: 'loading' })
-    try {
-      const rows = buildExportRows(await getExportData(userId))
-      setState({ step: 'ready', csv: toCsv(rows), count: rows.length })
-    } catch (e) {
-      console.error('Export:', e)
-      setState({ step: 'error' })
-    }
-  }
-
-  const ready = state.step === 'ready'
-  return (
-    <div className="bg-gray-800 rounded-xl p-4 space-y-2">
-      <p className="text-[10px] text-gray-500 uppercase tracking-wider">Your data</p>
-      <button
-        type="button"
-        disabled={state.step === 'loading'}
-        onClick={ready
-          ? () => saveCsvFile(state.csv, `train-log-${toDateStr(new Date())}.csv`)
-          : prepare}
-        className={`w-full py-3 rounded-xl text-sm font-medium flex items-center justify-center gap-2
-                    disabled:opacity-50 transition-colors
-                    ${ready ? 'bg-green-600 text-white active:bg-green-500' : 'bg-gray-700 text-gray-200 active:bg-gray-600'}`}
-      >
-        <Download size={14} />
-        {state.step === 'loading' ? 'Preparing…'
-          : ready ? `Save file (${state.count} rows)`
-          : 'Export everything as a spreadsheet'}
-      </button>
-      <p className="text-[11px] text-gray-500">
-        {state.step === 'error'
-          ? "Couldn't prepare the file. Check your connection and try again."
-          : 'A CSV file with one row per set, for Excel, Numbers or a backup.'}
-      </p>
-    </div>
-  )
-}
-
-function StatCard({ label, value, unit }) {
+function StatCard({ label, children }) {
   return (
     <div className="bg-gray-800 rounded-xl p-4">
       <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">{label}</p>
-      <p className="text-2xl font-bold text-gray-100">{value}</p>
-      <p className="text-xs text-gray-600">{unit}</p>
+      <p className="text-gray-100 tabular-nums">{children}</p>
     </div>
   )
 }
 
-function VolumeTeaser({ data, onClick }) {
-  const { totals, bestEver } = data
-  const bestMetric = bestEver.load > 0 ? bestEver.load : bestEver.reps
-  const currentMetric = totals.load > 0 ? totals.load : totals.reps
-  const pctOfBest = bestMetric > 0 ? Math.round((currentMetric / bestMetric) * 100) : 0
-  const isBestEver = pctOfBest >= 100 && currentMetric > 0
-
+// A big number with its unit small beside it: 92 h 07 min
+function Amount({ value, unit }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="w-full bg-gray-800 rounded-xl p-4 flex items-center gap-3
-                 active:bg-gray-750 transition-colors text-left"
-    >
-      <div className="p-2 rounded-lg bg-green-900/40">
-        <BarChart2 size={18} className="text-green-400" />
-      </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-[10px] text-gray-500 uppercase tracking-wider">This week</p>
-        <p className="text-lg font-bold text-gray-100 tabular-nums">
-          {totals.reps} reps
-          {totals.load > 0 && <span className="text-sm text-gray-400 font-medium ml-2">· {totals.load >= 1000 ? (totals.load / 1000).toFixed(1) + 'k' : totals.load} load</span>}
-        </p>
-        {bestMetric > 0 && (
-          <p className={`text-[11px] mt-0.5 flex items-center gap-1 ${isBestEver ? 'text-yellow-500' : pctOfBest >= 90 ? 'text-green-400' : 'text-gray-500'}`}>
-            {isBestEver && <Trophy size={11} />}
-            {isBestEver ? 'New best week!' : `${pctOfBest}% of best week`}
-          </p>
-        )}
-      </div>
-      <ChevronRight size={16} className="text-gray-600 flex-shrink-0" />
-    </button>
+    <>
+      <span className="text-2xl font-bold">{value}</span>
+      <span className="text-xs text-gray-500 ml-1">{unit}</span>
+    </>
   )
 }

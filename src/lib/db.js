@@ -1,8 +1,8 @@
 import { supabase } from './supabase'
 import {
   getPeriodStart, getPeriodEnd, getPeriodKey, shiftPeriod,
-  formatPeriodLabel, formatPeriodShort, toDateStr, defaultsToBodyweight, excludedFromLoad, effectiveSetWeight,
-  weightLabelFor, newId,
+  formatPeriodLabel, formatPeriodShort, toDateStr, toLocalDate, defaultsToBodyweight, excludedFromLoad,
+  effectiveSetWeight, weightLabelFor, newId,
 } from './utils'
 import { classify, classificationFromRow, addSets } from './muscles'
 import {
@@ -46,6 +46,7 @@ export async function getSettings(userId) {
   return data
 }
 
+// weekly_goal: 1–7 workouts a week, or null for no goal
 export async function upsertSettings(userId, { weekly_goal }) {
   const { data, error } = await supabase
     .from('user_settings')
@@ -64,10 +65,19 @@ export async function getSuggestExcluded(userId) {
 }
 
 export async function saveSuggestExcluded(userId, names) {
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('user_settings')
-    .upsert({ user_id: userId, suggest_excluded: names }, { onConflict: 'user_id' })
+    .update({ suggest_excluded: names })
+    .eq('user_id', userId)
+    .select('id')
   if (error) throw error
+  if (data?.length) return
+  // First setting ever saved: the row is made without a weekly goal (the column would
+  // otherwise default to 4, switching a goal on that nobody set)
+  const { error: insertError } = await supabase
+    .from('user_settings')
+    .upsert({ user_id: userId, suggest_excluded: names, weekly_goal: null }, { onConflict: 'user_id' })
+  if (insertError) throw insertError
 }
 
 // ── WORKOUT DAYS ────────────────────────────────────────────────────────────────
@@ -231,6 +241,15 @@ export async function saveItemOrder(items, withAux) {
   if (failed) throw failed.error
 }
 
+// "by Tuesday" / "by the 12th": how far into the running week or month today is
+function elapsedLabel(granularity, todayStr) {
+  const today = toLocalDate(todayStr)
+  if (granularity === 'week') return today.toLocaleDateString('en-GB', { weekday: 'long' })
+  const d = today.getDate()
+  const suffix = d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th'
+  return `the ${d}${suffix}`
+}
+
 // Volume analytics — returns everything the Volume tab needs for a granularity + reference date.
 // Fetches ALL submitted sets ever, then aggregates client-side (fast enough for personal-use DBs).
 export async function getVolumeAnalytics(userId, granularity, referenceDate) {
@@ -323,6 +342,25 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
   const currentStartStr = toDateStr(currentStart)
   const currentEndStr   = toDateStr(currentEnd)
 
+  // A week or month that's still running is compared with where the best one stood at
+  // the same point (by Tuesday, by the 12th), not with its finished total.
+  // `elapsedDays` is how many days of the period have gone by, today included.
+  const todayStr = toDateStr(new Date())
+  const running = granularity !== 'day' && todayStr >= currentStartStr && todayStr <= currentEndStr
+  const elapsedDays = running
+    ? Math.round((toLocalDate(todayStr) - toLocalDate(currentStartStr)) / 86400000) + 1
+    : null
+  // What a period had by the same point: `days` maps 'yyyy-MM-dd' -> { reps, load }
+  const byNow = (days, periodStart) => {
+    const out = { reps: 0, load: 0 }
+    if (!elapsedDays || !periodStart) return null
+    for (let i = 0; i < elapsedDays; i++) {
+      const d = days.get(toDateStr(shiftPeriod('day', periodStart, i)))
+      if (d) { out.reps += d.reps; out.load += d.load }
+    }
+    return out
+  }
+
   // Build per-bucket + per-exercise views for THIS period
   const exerciseMap = new Map()
   for (const bucket of buckets.values()) {
@@ -372,7 +410,8 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
       currentReps: current.reps,
       currentLoad: current.load,
       currentSessions: current.dates.size,
-      bestPeriodEver, // { key, reps, load, date }
+      // { key, reps, load, date, byNow: what it had at this point, or null }
+      bestPeriodEver: { ...bestPeriodEver, byNow: byNow(bucket.days, bestPeriodEver.date) },
       bestDayInPeriod,
       isNewPB: (bucket.isBW ? current.reps : current.load) >= (bucket.isBW ? bestPeriodEver.reps : bestPeriodEver.load) && current.reps > 0,
       sparkline,
@@ -415,8 +454,15 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
   // Overall period totals + best-ever period (across all exercises).
   // Crunch reps count toward total reps, but their weight never adds to total load.
   const periodTotals = new Map()
+  const dayTotals = new Map()   // 'yyyy-MM-dd' -> { reps, load } over all exercises
   for (const bucket of buckets.values()) {
     const countsLoad = !excludedFromLoad(bucket.name)
+    for (const [date, d] of bucket.days) {
+      if (!dayTotals.has(date)) dayTotals.set(date, { reps: 0, load: 0 })
+      const t = dayTotals.get(date)
+      t.reps += d.reps
+      if (countsLoad) t.load += d.load
+    }
     for (const [pkey, p] of bucket.periods) {
       if (!periodTotals.has(pkey)) {
         periodTotals.set(pkey, { reps: 0, load: 0, dates: new Set(), periodDate: p.periodDate })
@@ -465,7 +511,9 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
       load: currentTotal.load,
       sessions: currentTotal.dates?.size ?? 0,
     },
-    bestEver: bestPeriodTotalEver,
+    bestEver: { ...bestPeriodTotalEver, byNow: byNow(dayTotals, bestPeriodTotalEver.date) },
+    // Set while the period is still running: how far into it we are
+    elapsed: running ? { days: elapsedDays, label: elapsedLabel(granularity, todayStr) } : null,
     chart,
     exercises,
     periodExerciseSets,
@@ -1300,8 +1348,8 @@ async function renameExerciseMuscles(userId, oldName, newName) {
   }
 }
 
-// Every day an exercise was logged on, oldest first, for the Log's "PB" and "Last"
-// lines. Each set carries its real weight (own override, else the exercise's) and its
+// Every day an exercise was logged on, oldest first, for the Log's "PB" line. Each set
+// carries its real weight (own override, else the exercise's) and its
 // multiplier (its own rounds × the rounds of the complex it's in). Empty sets are left
 // out. Timed exercises count seconds in `amount` instead of reps.
 export async function getExerciseSessions(userId, exerciseName) {
@@ -1368,6 +1416,7 @@ export async function getExerciseHistory(userId, exerciseName) {
       weight_kg: ex.weight_kg,
       weight_type: ex.weight_type,
       complex_rounds: complexRounds,
+      in_complex: !!ex.complex_id,
       // Timed exercises: `reps` on each set below holds its seconds
       timed: !!ex.is_timed,
       sets: (ex.exercise_sets ?? [])

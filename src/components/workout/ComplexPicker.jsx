@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { formatDay } from '../../lib/utils'
 import { X, Search, Plus, Layers } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { getComplexTemplates } from '../../lib/db'
@@ -93,7 +94,7 @@ export default function ComplexPicker({ title = 'Choose a complex', allowEmpty =
                   {t.exercises.map(e => `${e.name} ${e.reps}`).join(' → ')}
                 </p>
                 <p className="text-[11px] text-gray-500 mt-0.5">
-                  {t.sessions.length} session{t.sessions.length !== 1 ? 's' : ''} · last done {t.lastDate ?? '—'}
+                  {t.sessions.length} session{t.sessions.length !== 1 ? 's' : ''} · last done {t.lastDate ? formatDay(t.lastDate) : '—'}
                 </p>
               </div>
             </button>
