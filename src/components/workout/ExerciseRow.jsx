@@ -2,20 +2,21 @@ import { useState, useEffect } from 'react'
 import { Trash2 } from 'lucide-react'
 import ExerciseAutocomplete from './ExerciseAutocomplete'
 import SetRow from './SetRow'
-import ReorderControl from './ReorderControl'
-import { formatPB } from '../../lib/utils'
+import {
+  formatPB, effectiveSetWeight, weightKey, weightLabelFor, repsAreParSide,
+} from '../../lib/utils'
 import { getPersonalBest } from '../../lib/db'
 import { useAuth } from '../../context/AuthContext'
+
+// Personal bests already looked up this visit, so coming back to the Log shows them
+// at once instead of popping in (which would also shift the restored scroll position).
+const pbCache = new Map()
 
 export default function ExerciseRow({
   exercise,
   exerciseNames,
-  ghostReps,            // grey target reps per set from a saved workout's best session
-  showReorder = false,
-  canMoveUp = false,
-  canMoveDown = false,
-  onMoveUp,
-  onMoveDown,
+  ghostByWeight,        // Map(weight key -> grey target reps per set) from a saved workout
+  dragHandle = null,    // six-dot handle from the sortable list
   onUpdate,
   onDelete,
   onAddSet,
@@ -23,8 +24,6 @@ export default function ExerciseRow({
   onDeleteSet,
 }) {
   const { user } = useAuth()
-  const [pb, setPb] = useState(null)
-  const pbStr = formatPB(pb)
 
   // PB lookup uses the LAST set's effective (type, weight) so the header
   // reflects what the user is actually working at — not the exercise's stale
@@ -34,25 +33,54 @@ export default function ExerciseRow({
   const pbType = lastSet ? (lastSet.weightType ?? exercise.weightType) : exercise.weightType
   const rawKg  = lastSet ? (lastSet.weightKg   ?? exercise.weightKg)   : exercise.weightKg
   const pbKg   = pbType === 'bodyweight' ? null : rawKg
+  const pbKey = `${exercise.exerciseName}|${pbType}|${pbKg ?? 'bw'}`
+  const [pb, setPb] = useState(() => pbCache.get(pbKey) ?? null)
   useEffect(() => {
     if (!user || !exercise.exerciseName) { setPb(null); return }
+    let cancelled = false
+    setPb(pbCache.get(pbKey) ?? null)
     getPersonalBest(user.id, exercise.exerciseName, pbType, pbKg)
-      .then(setPb)
+      .then(result => {
+        pbCache.set(pbKey, result)
+        if (!cancelled) setPb(result)
+      })
       .catch(console.error)
-  }, [exercise.exerciseName, pbType, pbKg, user?.id])
+    return () => { cancelled = true }
+  }, [pbKey, user?.id])
+  const pbStr = formatPB(pb)
+
+  // Per set: its weight, and the grey target for it. Targets are matched per weight, in
+  // order (the 2nd set at 24kg gets the 2nd 24kg target), so a set at a weight this
+  // saved workout has never seen gets none.
+  // Running totals per weight too, so you can see how far you are without submitting.
+  const seenAtWeight = new Map()
+  const totals = new Map()   // weight key -> { type, kg, reps }
+  const setInfo = exercise.sets.map(set => {
+    const w = effectiveSetWeight(exercise.weightType, exercise.weightKg, set.weightType, set.weightKg)
+    const key = weightKey(w.type, w.kg)
+    const i = seenAtWeight.get(key) ?? 0
+    seenAtWeight.set(key, i + 1)
+    if (set.reps) {
+      if (!totals.has(key)) totals.set(key, { key, type: w.type, kg: w.kg, reps: 0 })
+      totals.get(key).reps += set.reps * (set.rounds ?? 1)
+    }
+    return { key, ghost: ghostByWeight?.get(key)?.[i] }
+  })
+  // The weight of the last set is the one being worked at; any others are listed smaller
+  // (if that weight has no reps yet, the most recent weight that does takes its place)
+  const allTotals = [...totals.values()]
+  const currentTotal = totals.get(setInfo[setInfo.length - 1]?.key) ?? allTotals[allTotals.length - 1]
+  const otherTotals = allTotals.filter(t => t !== currentTotal)
+  const formatTotal = (t) => {
+    const reps = repsAreParSide(t.type) && t.kg != null ? `${t.reps}/${t.reps}` : `${t.reps}`
+    return `${reps} @${weightLabelFor(t.type, t.kg)}`
+  }
 
   return (
     <div className="bg-gray-800 rounded-2xl p-4 space-y-3">
       {/* Exercise name row */}
       <div className="flex gap-2 items-start">
-        {showReorder && (
-          <ReorderControl
-            canMoveUp={canMoveUp}
-            canMoveDown={canMoveDown}
-            onMoveUp={onMoveUp}
-            onMoveDown={onMoveDown}
-          />
-        )}
+        {dragHandle}
         <ExerciseAutocomplete
           value={exercise.exerciseName}
           options={exerciseNames}
@@ -97,7 +125,7 @@ export default function ExerciseRow({
               key={set.id || idx}
               set={set}
               setNumber={idx + 1}
-              ghostReps={ghostReps?.[idx]}
+              ghostReps={setInfo[idx].ghost}
               exerciseWeightType={exercise.weightType}
               exerciseWeightKg={exercise.weightKg}
               onUpdate={patch => onUpdateSet(set.id, patch)}
@@ -107,15 +135,26 @@ export default function ExerciseRow({
         </div>
       )}
 
-      {/* Add set */}
-      <button
-        type="button"
-        onClick={onAddSet}
-        className="text-sm text-green-400 hover:text-green-300 active:text-green-200
-                   py-2 transition-colors font-medium"
-      >
-        + Add set
-      </button>
+      {/* Add set + running total of reps so far */}
+      <div className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onAddSet}
+          className="text-sm text-green-400 hover:text-green-300 active:text-green-200
+                     py-2 transition-colors font-medium flex-shrink-0"
+        >
+          + Add set
+        </button>
+        {totals.size > 0 && (
+          <p className="text-xs text-right tabular-nums min-w-0">
+            {otherTotals.length > 0 && (
+              <span className="text-gray-600">{otherTotals.map(formatTotal).join(' · ')} · </span>
+            )}
+            <span className="text-gray-500">Total </span>
+            <span className="text-gray-200 font-semibold">{formatTotal(currentTotal)}</span>
+          </p>
+        )}
+      </div>
     </div>
   )
 }

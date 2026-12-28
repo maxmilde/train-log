@@ -19,12 +19,14 @@ It's designed around how people actually train: logging sets and reps as you go,
 - **Bodyweight & weight vest** — bodyweight exercises (pushups, pullups) log as reps only. The weight vest is its own option in the weight picker: plain rep counts, no 1×/2× toggle, load counted as `reps × 10`. Plain 10 kg stays a normal weight (dumbbells) and keeps the 1×/2× choice.
 - **Rounds multiplier** — instead of logging "10 pushups" five times, log 10 reps and bump the round counter as you complete each round. Great for greasing the groove.
 - **Complexes** — group several exercises that repeat together as a unit (e.g. 10 pushups → 10 long cycle → 6 hindu squats → 10 pushups = 1 round), then count rounds of the whole block. "Add Complex" opens a searchable list of every complex you've done, so you can start from one instead of rebuilding it.
-- **Saved workouts** — save a day under a name and load it again later. Grey target reps come from your best session of that workout, sets turn green when you match them, and the session summary shows your gain or drop per exercise against that best session.
+- **Saved workouts** — save a day under a name and load it again later. Grey target reps (and a grey best time) come from your best session of that workout at the weight you're using, so a set at a weight you've never used there has no target. Sets turn green when you match them, and the session summary shows your gain or drop per exercise and weight. A saved workout can be edited directly (exercises, sets, order); if you submit a loaded workout with different exercises, you choose whether to update it, save a new one, or change nothing.
 - **Bodyweight defaults** — pullups, pushups and crunches start as bodyweight automatically.
 - **Copy a previous workout** to today with one tap — exercises, complexes, weights, and structure all reproduced.
 - **Workout notes & duration** — free-text notes (auto-saved as you type) and optional session duration. Skip the duration on greasing-the-groove days and it won't skew your averages.
 - **Difficulty rating** — rate each workout Easy, Moderate, Hard or Brutal at the end. The rating colours the heatmap, the week dots and the feed.
-- **Reorderable** — drag exercises and complexes up/down to match your session order.
+- **Reorderable** — drag exercises and complexes by their six-dot handle to match your session order.
+- **Auxiliary exercises** — extras go below an "Auxiliary" line (add them there or drag across it). They count like any other exercise, and can be saved with a workout or left out.
+- **Running totals** — each exercise shows the reps done so far at the current weight.
 
 ### Timer
 - **Interval timer** with configurable work / rest / rounds, a 5-second countdown before you start, and spoken "Work" / "Rest" cues.
@@ -36,9 +38,9 @@ It's designed around how people actually train: logging sets and reps as you go,
 - **Volume tracking (Day / Week / Month)** — total reps and total *load* (reps × weight) per exercise and per weight bucket, so lifting heavier for fewer reps still reads as progress. Compared against your personal best for that period, with sparklines and a 12-period bar chart.
 - **Personal bests** — tracked per (exercise, weight type, weight) so 1×24 kg and 2×24 kg keep separate records. Shown inline while logging.
 - **Exercise history** — full per-exercise breakdown of every session, weights, and PBs, plus a Complexes view to browse each complex's sessions and best result.
-- **Exercise catalog** — every exercise you've logged, sortable A–Z / Z–A / by volume, with inline rename (updates all history) and delete.
+- **Exercise catalog** — every exercise you've logged, searchable and sortable A–Z / Z–A / by volume, with inline rename (updates all history) and delete.
 - **Workout feed** — reverse-chronological log of every submitted session with infinite scroll.
-- **Workout suggestions** — a "Suggest" tab picks your next session from a pool you choose, prioritizing exercises you've done least in the last 30 days. Re-roll for a different combination.
+- **Workout suggestions** — a "Suggest" tab picks your next session from a pool you choose (your selection is remembered), prioritizing exercises you've done least in the last 30 days. Re-roll for a different combination.
 
 ### Dashboard
 - **Year heatmap** — GitHub-style grid, centred on the current week. Each workout is coloured by how hard it was, from pale yellow (Easy) through orange and red to dark red (Brutal); grey is rest.
@@ -120,7 +122,7 @@ supabase-schema.sql  — full database schema; run in the Supabase SQL editor
 ### Data model
 
 - `workout_days` — one row per calendar day (type, duration, notes, submitted flag, optional saved workout)
-- `workout_templates` — named saved workouts; their sessions are the days linked to them
+- `workout_templates` — named saved workouts with their structure; their sessions are the days linked to them
 - `workout_exercises` — exercises within a day; may belong to a complex
 - `workout_complexes` — a group of exercises with a shared rounds multiplier
 - `exercise_sets` — individual sets (reps, per-set weight/type, rounds)

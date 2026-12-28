@@ -1,5 +1,5 @@
 import { useParams, useNavigate } from 'react-router-dom'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -13,20 +13,38 @@ import {
   deleteEmptySetsForDay,
   upsertComplex,
   deleteComplex,
+  saveItemOrder,
   applyComplexTemplate,
   getExerciseNames,
   getWorkoutTemplates,
   getTemplateSessions,
   saveDayAsTemplate,
+  updateWorkoutTemplate,
   unlinkDayTemplate,
   loadTemplateIntoDay,
 } from '../lib/db'
-import { toDateStr, defaultsToBodyweight, dayDifficulty } from '../lib/utils'
-import { buildGhosts, bestExerciseTotals, fastestDuration } from '../lib/workoutTemplates'
+import { toDateStr, defaultsToBodyweight, dayDifficulty, orderedDayItems } from '../lib/utils'
+import {
+  buildGhosts, bestExerciseTotals, fastestDuration, nameKey,
+  structureFromState, structureFromSessions, mainFingerprint, hasAux,
+} from '../lib/workoutTemplates'
 import DayLog from '../components/workout/DayLog'
+import { TemplateChangePrompt } from '../components/workout/WorkoutTemplateEditor'
 import MuscleEditor from '../components/muscles/MuscleEditor'
 import { useMuscles } from '../context/MuscleContext'
-import { nameKey } from '../lib/workoutTemplates'
+
+// Where each day's Log was scrolled to, so switching tabs and coming back lands on the
+// same spot. Kept in memory while the app is open, and in sessionStorage in case the
+// phone reloads the page in the background.
+const scrollMemory = new Map()
+const scrollKey = (date) => `log-scroll:${date}`
+function rememberedScroll(date) {
+  if (scrollMemory.has(date)) return scrollMemory.get(date)
+  try { return Number(sessionStorage.getItem(scrollKey(date))) || 0 } catch { return 0 }
+}
+function storeScroll(date) {
+  try { sessionStorage.setItem(scrollKey(date), String(scrollMemory.get(date) ?? 0)) } catch { /* private mode */ }
+}
 
 function normDay(day) {
   const complexes = (day.complexes ?? []).map(normComplex)
@@ -73,6 +91,7 @@ function normExercise(ex) {
     weightKg:     ex.weight_type === 'bodyweight' ? null : (ex.weight_kg ?? 24),
     weightType:   ex.weight_type ?? 'single',
     displayOrder: ex.display_order ?? 0,
+    isAux:        ex.is_auxiliary ?? false,
     complexId:    ex.complex_id ?? null,
     sets: (ex.exercise_sets ?? [])
       .sort((a, b) => a.set_number - b.set_number)
@@ -100,6 +119,7 @@ function normComplex(c) {
     id:           c.id,
     rounds:       c.rounds ?? 0,
     displayOrder: c.display_order ?? 0,
+    isAux:        c.is_auxiliary ?? false,
     exercises:    [],  // populated by normDay
   }
 }
@@ -114,8 +134,13 @@ export default function WorkoutDayPage() {
   const [exerciseNames, setNames]   = useState([])
   const [loading, setLoading]       = useState(true)
   const [saving, setSaving]         = useState(false)
-  // Saved-workout context for this day: { id, name, sessions, ghosts, bestTotals, fastest } or null
+  // Saved-workout context for this day:
+  // { id, name, sessions, structure, ghosts, bestTotals, fastest } or null
   const [templateInfo, setTemplateInfo] = useState(null)
+  const [templateVersion, setTemplateVersion] = useState(0)   // bumped when the saved workout is edited
+  // After a submit whose exercises differ from the saved workout: { structure } to offer
+  const [templatePrompt, setTemplatePrompt] = useState(null)
+  const dismissedPromptRef = useRef(null)   // fingerprint already answered "just this session"
 
   const fromDashboard = !!routeDate
 
@@ -167,13 +192,32 @@ export default function WorkoutDayPage() {
         id: templateId,
         name: template?.name ?? 'Saved workout',
         sessions: sessions.length,
+        // Saved workouts from before structures were stored fall back to their sessions
+        structure: template?.structure ?? structureFromSessions(sessions),
         ghosts: buildGhosts(sessions),
         bestTotals: bestExerciseTotals(sessions),
         fastest: fastestDuration(sessions),
       })
     }).catch(err => console.error('Template info:', err))
     return () => { cancelled = true }
-  }, [user, templateId, dayId])
+  }, [user, templateId, dayId, templateVersion])
+
+  // Restore the scroll position once the day is on screen, and keep tracking it
+  const scrollRef = useRef(null)
+  useLayoutEffect(() => {
+    if (loading || !scrollRef.current) return
+    scrollRef.current.scrollTop = rememberedScroll(date)
+  }, [loading, date])
+  useEffect(() => {
+    const flush = () => storeScroll(date)
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', flush)
+      flush()
+    }
+  }, [date])
 
   // Ensure the day row exists in DB; returns dayId
   const ensureDay = useCallback(async (currentState) => {
@@ -309,7 +353,39 @@ export default function WorkoutDayPage() {
     return Math.max(mx, mc) + 1
   }
 
-  const handleAddExercise = useCallback(async () => {
+  // A drag ended: `list` is every top-level item in its new order, each flagged main or
+  // auxiliary by which side of the Auxiliary line it was dropped on.
+  const handleReorderItems = useCallback(async (list) => {
+    const placed = new Map(list.map((e, i) => [`${e.kind}:${e.id}`, { displayOrder: i, isAux: e.isAux }]))
+    const place = (kind, item) => placed.get(`${kind}:${item.id}`)
+    // The auxiliary column is only written when something is, or was, auxiliary
+    const withAux = list.some(e => e.isAux) ||
+      orderedDayItems(state.exercises, state.complexes).some(e => e.item.isAux)
+
+    setState(prev => ({
+      ...prev,
+      exercises: prev.exercises.map(ex => ({ ...ex, ...place('exercise', ex) })),
+      complexes: prev.complexes.map(cx => ({ ...cx, ...place('complex', cx) })),
+    }))
+
+    // Every position is written each time, so a retry after a failed save can't leave
+    // an older order half-applied
+    await persist('order', () => saveItemOrder(
+      list.map((e, i) => ({ kind: e.kind, id: e.id, displayOrder: i, isAux: e.isAux })),
+      withAux,
+    ))
+  }, [state, persist])
+
+  // A new main item belongs above the auxiliary ones, but gets the highest order number.
+  // Renumber so the stored order (which the Feed and copies follow) matches the screen.
+  const keepMainAboveAux = useCallback((exercises, complexes) => {
+    const items = orderedDayItems(exercises, complexes)
+    if (!items.some(e => e.item.isAux)) return
+    handleReorderItems(items.map(({ kind, item }) => ({ kind, id: item.id, isAux: !!item.isAux })))
+  }, [handleReorderItems])
+
+  // `aux` adds it below the Auxiliary line instead of to the main workout
+  const handleAddExercise = useCallback(async ({ aux = false } = {}) => {
     try {
       setSaving(true)
       const currentState = state
@@ -320,6 +396,8 @@ export default function WorkoutDayPage() {
         weight_kg: 24,
         weight_type: 'single',
         display_order: nextItemOrder(currentState),
+        // Only sent when set, so adding a normal exercise never depends on that column
+        ...(aux ? { is_auxiliary: true } : {}),
       })
 
       // Auto-create the first empty set so the user can start logging immediately
@@ -331,17 +409,19 @@ export default function WorkoutDayPage() {
         rounds: 1,
       })
 
+      const added = normExercise({ ...ex, exercise_sets: [firstSet] })
       setState(prev => ({
         ...prev,
         dayId,
-        exercises: [...prev.exercises, normExercise({ ...ex, exercise_sets: [firstSet] })],
+        exercises: [...prev.exercises, added],
       }))
+      if (!aux) keepMainAboveAux([...currentState.exercises, added], currentState.complexes)
 
       // Refresh exercise names
       getExerciseNames(user.id).then(setNames)
     } catch (e) { reportFailure("Couldn't add the exercise", e) }
     finally { setSaving(false) }
-  }, [user, state, ensureDay, reportFailure])
+  }, [user, state, ensureDay, reportFailure, keepMainAboveAux])
 
   const handleUpdateExercise = useCallback(async (exerciseId, patch) => {
     const ex = state.exercises.find(e => e.id === exerciseId)
@@ -402,58 +482,6 @@ export default function WorkoutDayPage() {
     })
   }, [user, state, persist, askMuscles])
 
-  // Swap positions of two items in the mixed exercises+complexes list.
-  const handleMoveItem = useCallback(async (fromIndex, toIndex) => {
-    // Build the ordered mixed list (same logic DayLog uses)
-    const items = [
-      ...state.exercises.map(ex => ({ kind: 'exercise', item: ex, sortKey: ex.displayOrder ?? 0 })),
-      ...state.complexes.map(cx => ({ kind: 'complex',  item: cx, sortKey: cx.displayOrder ?? 0 })),
-    ].sort((a, b) => a.sortKey - b.sortKey)
-
-    const a = items[fromIndex]
-    const b = items[toIndex]
-    if (!a || !b) return
-    const orderA = a.sortKey
-    const orderB = b.sortKey
-
-    // Optimistic swap in state
-    setState(prev => ({
-      ...prev,
-      exercises: prev.exercises.map(ex => {
-        if (a.kind === 'exercise' && ex.id === a.item.id) return { ...ex, displayOrder: orderB }
-        if (b.kind === 'exercise' && ex.id === b.item.id) return { ...ex, displayOrder: orderA }
-        return ex
-      }),
-      complexes: prev.complexes.map(cx => {
-        if (a.kind === 'complex' && cx.id === a.item.id) return { ...cx, displayOrder: orderB }
-        if (b.kind === 'complex' && cx.id === b.item.id) return { ...cx, displayOrder: orderA }
-        return cx
-      }),
-    }))
-
-    // Persist to DB
-    await persist(`order:${a.item.id}:${b.item.id}`, async () => {
-      const write = async (side, newOrder) => {
-        if (side.kind === 'exercise') {
-          await upsertExercise(user.id, state.dayId, {
-            id:            side.item.id,
-            exercise_name: side.item.exerciseName,
-            weight_kg:     side.item.weightKg,
-            weight_type:   side.item.weightType,
-            display_order: newOrder,
-          })
-        } else {
-          await upsertComplex(user.id, state.dayId, {
-            id:            side.item.id,
-            rounds:        side.item.rounds,
-            display_order: newOrder,
-          })
-        }
-      }
-      await Promise.all([write(a, orderB), write(b, orderA)])
-    })
-  }, [user, state, persist])
-
   const handleDeleteExercise = useCallback(async (exerciseId) => {
     setState(prev => ({
       ...prev,
@@ -488,9 +516,10 @@ export default function WorkoutDayPage() {
         dayId,
         complexes: [...prev.complexes, newComplex],
       }))
+      keepMainAboveAux(currentState.exercises, [...currentState.complexes, newComplex])
     } catch (e) { reportFailure("Couldn't add the complex", e) }
     finally { setSaving(false) }
-  }, [user, state, ensureDay, reportFailure])
+  }, [user, state, ensureDay, reportFailure, keepMainAboveAux])
 
   // Update a complex (usually just the rounds count)
   const handleUpdateComplex = useCallback(async (complexId, patch) => {
@@ -784,12 +813,30 @@ export default function WorkoutDayPage() {
 
   // ── SAVED WORKOUTS ──────────────────────────────────────────────────────────
 
-  // Link this day to a saved workout (creating it if the name is new)
-  const handleSaveTemplate = useCallback(async (name) => {
+  // Link this day to a saved workout. A new name creates it with today's exercises
+  // (auxiliary ones only if asked); an existing name just adds today as a session.
+  const handleSaveTemplate = useCallback(async (name, { includeAux = false } = {}) => {
     const dayIdToLink = state.dayId ?? await ensureDay(state)
-    const template = await saveDayAsTemplate(user.id, dayIdToLink, name)
+    const structure = structureFromState(state.exercises, state.complexes, { includeAux })
+    const template = await saveDayAsTemplate(user.id, dayIdToLink, name, structure)
     setState(prev => ({ ...prev, dayId: dayIdToLink, templateId: template.id }))
   }, [user, state, ensureDay])
+
+  // Submit-prompt answer: make the saved workout match today
+  const handleUpdateTemplateFromDay = useCallback(async (includeAux) => {
+    const structure = structureFromState(state.exercises, state.complexes, { includeAux })
+    await updateWorkoutTemplate(user.id, state.templateId, { structure })
+    setTemplatePrompt(null)
+    setTemplateVersion(v => v + 1)
+  }, [user, state])
+
+  // Submit-prompt answer: keep the saved workout, file today under a new one
+  const handleSaveDayAsNewTemplate = useCallback(async (name, includeAux) => {
+    const structure = structureFromState(state.exercises, state.complexes, { includeAux })
+    const template = await saveDayAsTemplate(user.id, state.dayId, name, structure, { mustBeNew: true })
+    setTemplatePrompt(null)
+    setState(prev => ({ ...prev, templateId: template.id }))
+  }, [user, state])
 
   // Build a saved workout into this day, then reload so everything reflects the DB
   const handleLoadTemplate = useCallback(async (id) => {
@@ -816,6 +863,9 @@ export default function WorkoutDayPage() {
   const handleSubmit = useCallback(async () => {
     try {
       setSaving(true)
+      // Taken before empty sets are dropped, so a loaded exercise you skipped today
+      // still counts as part of the workout (with the sets it was loaded with)
+      const dayStructure = structureFromState(state.exercises, state.complexes)
       const day = await upsertDay(user.id, {
         date,
         day_type: state.dayType,
@@ -844,9 +894,29 @@ export default function WorkoutDayPage() {
           })),
         })),
       }))
+
+      // Loaded from a saved workout but with different main exercises? Ask what to do.
+      // The very first session of a saved workout just defines it, without asking.
+      const info = templateInfo?.id === state.templateId ? templateInfo : null
+      if (info) {
+        const fingerprint = mainFingerprint(dayStructure)
+        const savedMain = (info.structure?.items ?? []).filter(i => !i.aux)
+        const savedAux = (info.structure?.items ?? []).filter(i => i.aux)
+        if (info.sessions === 0 || !info.structure) {
+          if (fingerprint !== mainFingerprint(info.structure)) {
+            const structure = { v: 1, items: [...dayStructure.items.filter(i => !i.aux), ...savedAux] }
+            updateWorkoutTemplate(user.id, info.id, { structure })
+              .then(() => setTemplateVersion(v => v + 1))
+              .catch(e => console.error('Sync saved workout:', e))
+          }
+        } else if (savedMain.length > 0 && fingerprint !== mainFingerprint(info.structure)
+                   && fingerprint !== dismissedPromptRef.current) {
+          setTemplatePrompt({ fingerprint })
+        }
+      }
     } catch (e) { reportFailure("Couldn't submit the workout", e) }
     finally { setSaving(false) }
-  }, [user, date, state, reportFailure])
+  }, [user, date, state, templateInfo, reportFailure])
 
   const handleDeleteDay = useCallback(async () => {
     if (!state.dayId) return
@@ -951,7 +1021,25 @@ export default function WorkoutDayPage() {
         />
       )}
 
-      <div className="flex-1 overflow-y-auto scroll-panel">
+      {templatePrompt && templateInfo && (
+        <TemplateChangePrompt
+          templateName={templateInfo.name}
+          dayHasAux={orderedDayItems(state.exercises, state.complexes).some(e => e.item.isAux)}
+          defaultIncludeAux={hasAux(templateInfo.structure)}
+          onUpdate={handleUpdateTemplateFromDay}
+          onSaveNew={handleSaveDayAsNewTemplate}
+          onDismiss={() => {
+            dismissedPromptRef.current = templatePrompt.fingerprint
+            setTemplatePrompt(null)
+          }}
+        />
+      )}
+
+      <div
+        ref={scrollRef}
+        onScroll={e => scrollMemory.set(date, e.currentTarget.scrollTop)}
+        className="flex-1 overflow-y-auto scroll-panel"
+      >
         <DayLog
           state={state}
           exerciseNames={exerciseNames}
@@ -961,7 +1049,7 @@ export default function WorkoutDayPage() {
           onAddExercise={handleAddExercise}
           onUpdateExercise={handleUpdateExercise}
           onDeleteExercise={handleDeleteExercise}
-          onMoveItem={handleMoveItem}
+          onReorderItems={handleReorderItems}
           onAddSet={handleAddSet}
           onUpdateSet={handleUpdateSet}
           onDeleteSet={handleDeleteSet}
@@ -977,6 +1065,7 @@ export default function WorkoutDayPage() {
           onSaveTemplate={handleSaveTemplate}
           onLoadTemplate={handleLoadTemplate}
           onUnlinkTemplate={handleUnlinkTemplate}
+          onTemplateEdited={() => setTemplateVersion(v => v + 1)}
           onSubmit={handleSubmit}
           onDeleteDay={handleDeleteDay}
           onDateChange={handleDateChange}

@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
-import { getSuggestionStats, createWorkoutFromSuggestions } from '../../lib/db'
+import {
+  getSuggestionStats, createWorkoutFromSuggestions, getSuggestExcluded, saveSuggestExcluded,
+} from '../../lib/db'
 import { toDateStr, weightLabelFor } from '../../lib/utils'
 import { Sparkles, RefreshCw } from 'lucide-react'
 
@@ -19,6 +21,17 @@ const DEFAULT_EXCLUDED = new Set([
 
 function isDefaultExcluded(name) {
   return DEFAULT_EXCLUDED.has((name ?? '').trim().toLowerCase())
+}
+
+// The pool selection is remembered as the list of names left OUT (so an exercise you
+// log for the first time starts selected). It's saved to your account, with a copy on
+// this device that is used when the account copy can't be read.
+const LOCAL_KEY = 'suggest-excluded'
+function readLocalExcluded() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL_KEY))
+    return Array.isArray(parsed) ? parsed : null
+  } catch { return null }
 }
 
 // Score: lower = higher priority for suggestion
@@ -76,40 +89,66 @@ export default function WorkoutSuggest() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const lastResultKeyRef = useRef(null)
+  // Excluded names that aren't in the current list (renamed or not logged lately) are
+  // kept, so they stay excluded if they show up again
+  const hiddenExcludedRef = useRef([])
+  const saveTimerRef = useRef(null)
 
   useEffect(() => {
     if (!user) return
     setLoading(true)
-    getSuggestionStats(user.id, 30)
-      .then(s => {
+    Promise.all([
+      getSuggestionStats(user.id, 30),
+      getSuggestExcluded(user.id).catch(e => { console.error('Load pool selection:', e); return null }),
+    ])
+      .then(([s, saved]) => {
         setStats(s)
-        // Default selection: everything EXCEPT the default-excluded names
-        const defaults = new Set(
-          s.exercises.map(e => e.name).filter(n => !isDefaultExcluded(n))
-        )
-        setSelectedPool(defaults)
+        const names = s.exercises.map(e => e.name)
+        const excluded = saved ?? readLocalExcluded()
+        if (excluded) {
+          const out = new Set(excluded)
+          hiddenExcludedRef.current = excluded.filter(n => !names.includes(n))
+          setSelectedPool(new Set(names.filter(n => !out.has(n))))
+        } else {
+          // Never chosen: everything EXCEPT the default-excluded names
+          setSelectedPool(new Set(names.filter(n => !isDefaultExcluded(n))))
+        }
       })
       .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [user])
 
+  // Every change to the pool is remembered: on this device at once, on the account
+  // shortly after (so tapping through several exercises is one save)
+  const updatePool = (next) => {
+    setSelectedPool(next)
+    if (!stats || !user) return
+    const excluded = [
+      ...stats.exercises.map(e => e.name).filter(n => !next.has(n)),
+      ...hiddenExcludedRef.current,
+    ]
+    try { localStorage.setItem(LOCAL_KEY, JSON.stringify(excluded)) } catch { /* storage full or blocked */ }
+    clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => {
+      saveSuggestExcluded(user.id, excluded).catch(e => console.error('Save pool selection:', e))
+    }, 600)
+  }
+
   const togglePool = (name) => {
-    setSelectedPool(prev => {
-      const next = new Set(prev)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      return next
-    })
+    const next = new Set(selectedPool)
+    if (next.has(name)) next.delete(name)
+    else next.add(name)
+    updatePool(next)
   }
 
   const selectAll = () => {
     if (!stats) return
-    setSelectedPool(new Set(stats.exercises.map(e => e.name)))
+    updatePool(new Set(stats.exercises.map(e => e.name)))
   }
-  const selectNone = () => setSelectedPool(new Set())
+  const selectNone = () => updatePool(new Set())
   const resetDefaults = () => {
     if (!stats) return
-    setSelectedPool(new Set(
+    updatePool(new Set(
       stats.exercises.map(e => e.name).filter(n => !isDefaultExcluded(n))
     ))
   }

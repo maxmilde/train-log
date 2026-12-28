@@ -5,7 +5,7 @@ import {
 } from './utils'
 import { classify, classificationFromRow, addSets } from './muscles'
 import {
-  normalizeTemplateSession, pickBestSession, bestExerciseSets, complexSignature, nameKey,
+  normalizeTemplateSession, complexSignature, nameKey, sanitizeStructure, structureFromSessions,
 } from './workoutTemplates'
 
 // ── USER SETTINGS ──────────────────────────────────────────────────────────────
@@ -28,6 +28,20 @@ export async function upsertSettings(userId, { weekly_goal }) {
     .single()
   if (error) throw error
   return data
+}
+
+// Exercise names left out of the Suggest pool. Returns null when nothing was saved yet
+// (or the column doesn't exist yet), so the caller can fall back to its defaults.
+export async function getSuggestExcluded(userId) {
+  const settings = await getSettings(userId)
+  return Array.isArray(settings?.suggest_excluded) ? settings.suggest_excluded : null
+}
+
+export async function saveSuggestExcluded(userId, names) {
+  const { error } = await supabase
+    .from('user_settings')
+    .upsert({ user_id: userId, suggest_excluded: names }, { onConflict: 'user_id' })
+  if (error) throw error
 }
 
 // ── WORKOUT DAYS ────────────────────────────────────────────────────────────────
@@ -102,7 +116,7 @@ export async function deleteDay(dayId) {
 // ── WORKOUT EXERCISES ───────────────────────────────────────────────────────────
 
 export async function upsertExercise(userId, workoutDayId, exercise) {
-  const { id, exercise_name, weight_kg, weight_type, display_order, complex_id } = exercise
+  const { id, exercise_name, weight_kg, weight_type, display_order, complex_id, is_auxiliary } = exercise
   const payload = {
     user_id: userId,
     workout_day_id: workoutDayId,
@@ -112,6 +126,7 @@ export async function upsertExercise(userId, workoutDayId, exercise) {
     display_order: display_order ?? 0,
   }
   if (complex_id !== undefined) payload.complex_id = complex_id
+  if (is_auxiliary !== undefined) payload.is_auxiliary = is_auxiliary
   if (id) payload.id = id
 
   const { data, error } = await supabase
@@ -134,13 +149,14 @@ export async function deleteExercise(exerciseId) {
 // ── COMPLEXES ───────────────────────────────────────────────────────────────────
 
 export async function upsertComplex(userId, workoutDayId, complex) {
-  const { id, rounds, display_order } = complex
+  const { id, rounds, display_order, is_auxiliary } = complex
   const payload = {
     user_id: userId,
     workout_day_id: workoutDayId,
     rounds: rounds ?? 1,
     display_order: display_order ?? 0,
   }
+  if (is_auxiliary !== undefined) payload.is_auxiliary = is_auxiliary
   if (id) payload.id = id
   const { data, error } = await supabase
     .from('workout_complexes')
@@ -158,6 +174,22 @@ export async function deleteComplex(complexId) {
     .delete()
     .eq('id', complexId)
   if (error) throw error
+}
+
+// Write the Log's order after a drag. items: [{ kind: 'exercise' | 'complex', id,
+// displayOrder, isAux }]. The auxiliary flag is only sent when `withAux` is set, so
+// plain reordering never touches that column.
+export async function saveItemOrder(items, withAux) {
+  const results = await Promise.all(items.map(({ kind, id, displayOrder, isAux }) => {
+    const patch = { display_order: displayOrder }
+    if (withAux) patch.is_auxiliary = !!isAux
+    return supabase
+      .from(kind === 'complex' ? 'workout_complexes' : 'workout_exercises')
+      .update(patch)
+      .eq('id', id)
+  }))
+  const failed = results.find(r => r.error)
+  if (failed) throw failed.error
 }
 
 // Volume analytics — returns everything the Volume tab needs for a granularity + reference date.
@@ -504,13 +536,18 @@ export async function applyComplexTemplate(userId, complexId, workoutDayId, temp
 }
 
 // ── SAVED WORKOUTS (TEMPLATES) ────────────────────────────────────────────────
-// A saved workout is a name. Sessions of it are the workout_days linked via template_id;
-// structure, grey target reps and weights are all derived from those sessions.
+// A saved workout is a name plus a structure (which exercises, how many sets, main or
+// auxiliary). Sessions of it are the workout_days linked via template_id; grey target
+// reps and weights are derived from those sessions. Saved workouts from before
+// structures were stored have none, and fall back to one derived from their sessions.
+
+// PostgREST's "column not found": the structure column hasn't been added yet
+const MISSING_COLUMN = new Set(['PGRST204', '42703'])
 
 export async function getWorkoutTemplates(userId) {
   const { data, error } = await supabase
     .from('workout_templates')
-    .select('id, name, created_at, workout_days(date, submitted)')
+    .select('*, workout_days(date, submitted)')
     .eq('user_id', userId)
   if (error) throw error
   return (data ?? [])
@@ -519,6 +556,7 @@ export async function getWorkoutTemplates(userId) {
       return {
         id: t.id,
         name: t.name,
+        structure: sanitizeStructure(t.structure),
         sessions: done.length,
         lastDate: done[done.length - 1] ?? null,
       }
@@ -526,25 +564,30 @@ export async function getWorkoutTemplates(userId) {
     .sort((a, b) => (b.lastDate ?? '').localeCompare(a.lastDate ?? '') || a.name.localeCompare(b.name))
 }
 
-// Link a day to a saved workout by name, creating the saved workout if the name is new
-// (names match case-insensitively).
-export async function saveDayAsTemplate(userId, dayId, name) {
-  const trimmed = name.trim()
-  if (!trimmed) throw new Error('Give the workout a name')
-
-  const { data: existing, error: listErr } = await supabase
+async function findTemplateByName(userId, name) {
+  const { data, error } = await supabase
     .from('workout_templates')
     .select('id, name')
     .eq('user_id', userId)
-  if (listErr) throw listErr
+  if (error) throw error
+  return (data ?? []).find(t => t.name.toLowerCase() === name.toLowerCase()) ?? null
+}
 
-  let template = (existing ?? []).find(t => t.name.toLowerCase() === trimmed.toLowerCase())
+// Link a day to a saved workout by name (names match case-insensitively).
+// A new name creates the saved workout with `structure`; an existing one is only
+// linked, its structure untouched. `mustBeNew` refuses an existing name instead.
+export async function saveDayAsTemplate(userId, dayId, name, structure = null, { mustBeNew = false } = {}) {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('Give the workout a name')
+
+  let template = await findTemplateByName(userId, trimmed)
+  if (template && mustBeNew) throw new Error(`You already have a saved workout called "${template.name}"`)
   if (!template) {
-    const { data, error } = await supabase
-      .from('workout_templates')
-      .insert({ user_id: userId, name: trimmed })
-      .select('id, name')
-      .single()
+    const insert = (row) => supabase.from('workout_templates').insert(row).select('id, name').single()
+    let { data, error } = await insert({ user_id: userId, name: trimmed, structure })
+    if (error && MISSING_COLUMN.has(error.code)) {
+      ({ data, error } = await insert({ user_id: userId, name: trimmed }))
+    }
     if (error) throw error
     template = data
   }
@@ -555,6 +598,24 @@ export async function saveDayAsTemplate(userId, dayId, name) {
     .eq('id', dayId)
   if (linkErr) throw linkErr
   return template
+}
+
+// Rename a saved workout and/or replace its structure
+export async function updateWorkoutTemplate(userId, templateId, { name, structure }) {
+  const patch = {}
+  if (name !== undefined) {
+    const trimmed = name.trim()
+    if (!trimmed) throw new Error('Give the workout a name')
+    const clash = await findTemplateByName(userId, trimmed)
+    if (clash && clash.id !== templateId) throw new Error(`You already have a saved workout called "${clash.name}"`)
+    patch.name = trimmed
+  }
+  if (structure !== undefined) patch.structure = structure
+  const { error } = await supabase.from('workout_templates').update(patch).eq('id', templateId)
+  if (error) {
+    if (MISSING_COLUMN.has(error.code)) throw new Error('The database is missing the new columns. Run the latest SQL from supabase-schema.sql first.')
+    throw error
+  }
 }
 
 export async function unlinkDayTemplate(dayId) {
@@ -578,12 +639,7 @@ export async function deleteWorkoutTemplate(templateId) {
 export async function getTemplateSessions(userId, templateId, excludeDayId = null) {
   let query = supabase
     .from('workout_days')
-    .select(`
-      id, date, submitted, duration_minutes,
-      workout_exercises(id, exercise_name, weight_kg, weight_type, display_order, complex_id,
-        exercise_sets(set_number, reps, weight_kg, weight_type, rounds)),
-      workout_complexes(id, rounds, display_order)
-    `)
+    .select('id, date, submitted, duration_minutes, workout_exercises(*, exercise_sets(*)), workout_complexes(*)')
     .eq('user_id', userId)
     .eq('template_id', templateId)
     .eq('submitted', true)
@@ -596,54 +652,75 @@ export async function getTemplateSessions(userId, templateId, excludeDayId = nul
     .filter(s => s.exercises.length > 0 || s.complexes.length > 0)
 }
 
-// Build a saved workout into a day. Exercise order comes from the BEST session, each
-// exercise's set count from its own best session (so the grey targets line up),
-// weights from the MOST RECENT session. Reps start empty for normal
-// sets; complexes keep their per-round reps and start at 0 rounds. The day is linked
-// to the template so targets and the summary comparison survive a reload.
+// The saved structure of a workout, or the one derived from its sessions when
+// it has none stored. Null if there is neither.
+export async function getTemplateStructure(userId, templateId) {
+  const { data, error } = await supabase
+    .from('workout_templates')
+    .select('*')
+    .eq('id', templateId)
+    .single()
+  if (error) throw error
+  const stored = sanitizeStructure(data.structure)
+  if (stored) return stored
+  return structureFromSessions(await getTemplateSessions(userId, templateId))
+}
+
+// Build a saved workout into a day from its structure. Weights come from the most
+// recent session that has each exercise (default weight if it has never been done).
+// Reps start empty for normal sets; complexes keep their per-round reps and
+// start at 0 rounds. The day is linked to the template so targets and the summary
+// comparison survive a reload.
 export async function loadTemplateIntoDay(userId, dayId, templateId, startOrder = 0) {
-  const sessions = await getTemplateSessions(userId, templateId, dayId)
-  if (sessions.length === 0) {
-    throw new Error('Submit at least one session of this workout before loading it')
+  const [{ data: template, error: tErr }, sessions] = await Promise.all([
+    supabase.from('workout_templates').select('*').eq('id', templateId).single(),
+    getTemplateSessions(userId, templateId, dayId),
+  ])
+  if (tErr) throw tErr
+  const structure = sanitizeStructure(template.structure) ?? structureFromSessions(sessions)
+  if (!structure) {
+    throw new Error('This saved workout is empty. Add exercises to it, or submit a session of it, first.')
   }
-  const best = pickBestSession(sessions)
-  const bestSets = bestExerciseSets(sessions)
-  const last = sessions[0]
 
-  // Weight lookups from the last session, matched the same way as grey targets
+  // Most recent appearance of each exercise slot / complex, sessions being newest first
   const lastExercise = new Map()
-  const seen = new Map()
-  for (const ex of last.exercises) {
-    const base = nameKey(ex.name)
-    const n = seen.get(base) ?? 0
-    seen.set(base, n + 1)
-    lastExercise.set(`${base}#${n}`, ex)
-  }
   const lastComplex = new Map()
-  const seenCx = new Map()
-  for (const cx of last.complexes) {
-    const sig = complexSignature(cx.exercises.map(e => e.name))
-    const n = seenCx.get(sig) ?? 0
-    seenCx.set(sig, n + 1)
-    lastComplex.set(`${sig}#${n}`, cx)
+  for (const session of sessions) {
+    const seen = new Map()
+    for (const ex of session.exercises) {
+      const base = nameKey(ex.name)
+      const n = seen.get(base) ?? 0
+      seen.set(base, n + 1)
+      const slot = `${base}#${n}`
+      if (!lastExercise.has(slot)) lastExercise.set(slot, ex)
+    }
+    const seenCx = new Map()
+    for (const cx of session.complexes) {
+      const sig = complexSignature(cx.exercises.map(e => e.name))
+      const n = seenCx.get(sig) ?? 0
+      seenCx.set(sig, n + 1)
+      const slot = `${sig}#${n}`
+      if (!lastComplex.has(slot)) lastComplex.set(slot, cx)
+    }
   }
-
-  const items = [
-    ...best.exercises.map(ex => ({ kind: 'exercise', item: ex })),
-    ...best.complexes.map(cx => ({ kind: 'complex', item: cx })),
-  ].sort((a, b) => a.item.displayOrder - b.item.displayOrder)
+  const defaultWeight = (name) => defaultsToBodyweight(name)
+    ? { weightKg: null, weightType: 'bodyweight' }
+    : { weightKg: 24, weightType: 'single' }
+  // Only sent when true, so loading works before the auxiliary column exists
+  const auxField = (item) => (item.aux ? { is_auxiliary: true } : {})
 
   const occ = new Map()
   const occCx = new Map()
   let order = startOrder
 
-  for (const { kind, item } of items) {
-    if (kind === 'exercise') {
+  for (const item of structure.items) {
+    if (item.kind === 'exercise') {
       const base = nameKey(item.name)
       const n = occ.get(base) ?? 0
       occ.set(base, n + 1)
       const prev = lastExercise.get(`${base}#${n}`)
-      const firstWeight = prev?.sets[0] ?? item.sets[0]
+      const weightFor = (i) => prev?.sets[i] ?? prev?.sets[prev.sets.length - 1] ?? defaultWeight(item.name)
+      const first = weightFor(0)
 
       const { data: newEx, error: exErr } = await supabase
         .from('workout_exercises')
@@ -651,16 +728,17 @@ export async function loadTemplateIntoDay(userId, dayId, templateId, startOrder 
           user_id: userId,
           workout_day_id: dayId,
           exercise_name: item.name,
-          weight_kg: firstWeight?.weightKg ?? item.weightKg,
-          weight_type: firstWeight?.weightType ?? item.weightType,
+          weight_kg: first.weightKg,
+          weight_type: first.weightType,
           display_order: order++,
+          ...auxField(item),
         })
         .select('id')
         .single()
       if (exErr) throw exErr
 
-      const setRows = (bestSets.get(`${base}#${n}`) ?? item.sets).map((s, i) => {
-        const w = prev?.sets[i] ?? prev?.sets[prev.sets.length - 1] ?? s
+      const setRows = Array.from({ length: item.sets }, (_, i) => {
+        const w = weightFor(i)
         return {
           user_id: userId,
           workout_exercise_id: newEx.id,
@@ -681,14 +759,14 @@ export async function loadTemplateIntoDay(userId, dayId, templateId, startOrder 
 
       const { data: newCx, error: cxErr } = await supabase
         .from('workout_complexes')
-        .insert({ user_id: userId, workout_day_id: dayId, rounds: 0, display_order: order++ })
+        .insert({ user_id: userId, workout_day_id: dayId, rounds: 0, display_order: order++, ...auxField(item) })
         .select('id')
         .single()
       if (cxErr) throw cxErr
 
       for (let i = 0; i < item.exercises.length; i++) {
         const e = item.exercises[i]
-        const w = prev?.exercises[i] ?? e
+        const w = prev?.exercises[i] ?? defaultWeight(e.name)
         const { data: newEx, error: exErr } = await supabase
           .from('workout_exercises')
           .insert({

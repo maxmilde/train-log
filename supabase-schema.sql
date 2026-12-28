@@ -229,3 +229,13 @@ CREATE POLICY "own exercise muscles" ON exercise_muscles
   FOR ALL TO authenticated
   USING (auth.uid() = user_id)
   WITH CHECK (auth.uid() = user_id);
+
+-- ── Auxiliary exercises, saved-workout structure, Suggest pool selection ───────
+-- Exercises and complexes below the Log's "Auxiliary" line
+ALTER TABLE workout_exercises ADD COLUMN IF NOT EXISTS is_auxiliary boolean NOT NULL DEFAULT false;
+ALTER TABLE workout_complexes ADD COLUMN IF NOT EXISTS is_auxiliary boolean NOT NULL DEFAULT false;
+-- What a saved workout consists of: { v, items: [{ kind, name, sets, aux } | { kind, aux, exercises }] }.
+-- NULL for saved workouts created before this column: those derive it from their sessions.
+ALTER TABLE workout_templates ADD COLUMN IF NOT EXISTS structure jsonb;
+-- Exercise names left out of the Suggest pool (JSON array of names)
+ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS suggest_excluded jsonb;

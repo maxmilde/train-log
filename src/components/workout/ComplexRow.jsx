@@ -1,7 +1,6 @@
 import { useState, useRef } from 'react'
 import { Trash2, Plus, Minus, Layers, BookOpen } from 'lucide-react'
 import ExerciseAutocomplete from './ExerciseAutocomplete'
-import ReorderControl from './ReorderControl'
 import ComplexPicker from './ComplexPicker'
 import { isVestType } from '../../lib/utils'
 import WeightControls from './WeightControls'
@@ -10,11 +9,7 @@ export default function ComplexRow({
   complex,
   exerciseNames,
   ghostRounds,          // rounds from a saved workout's best session (optional)
-  showReorder = false,
-  canMoveUp = false,
-  canMoveDown = false,
-  onMoveUp,
-  onMoveDown,
+  dragHandle = null,    // six-dot handle from the sortable list
   onUpdate,
   onDelete,
   onAddExercise,
@@ -54,15 +49,8 @@ export default function ComplexRow({
   return (
     <div className="bg-gray-800 rounded-2xl p-4 space-y-3 border border-purple-900/40">
       {/* Header: reorder + 'Complex' label + rounds stepper + delete */}
-      <div className="flex items-center gap-2">
-        {showReorder && (
-          <ReorderControl
-            canMoveUp={canMoveUp}
-            canMoveDown={canMoveDown}
-            onMoveUp={onMoveUp}
-            onMoveDown={onMoveDown}
-          />
-        )}
+      <div className="flex items-center gap-1.5">
+        {dragHandle}
         <div className="flex items-center gap-1.5 text-purple-400 text-xs font-semibold uppercase tracking-wider">
           <Layers size={13} />
           Complex
@@ -72,7 +60,7 @@ export default function ComplexRow({
           <button
             type="button"
             onClick={() => bumpRounds(-1)}
-            className="h-8 w-8 rounded-md active:bg-gray-700 flex items-center justify-center text-gray-300"
+            className="h-8 w-7 rounded-md active:bg-gray-700 flex items-center justify-center text-gray-300"
             aria-label="Decrease rounds"
           >
             <Minus size={14} />
@@ -88,7 +76,7 @@ export default function ComplexRow({
           <button
             type="button"
             onClick={() => bumpRounds(1)}
-            className="h-8 w-8 rounded-md active:bg-gray-700 flex items-center justify-center text-gray-300"
+            className="h-8 w-7 rounded-md active:bg-gray-700 flex items-center justify-center text-gray-300"
             aria-label="Increase rounds"
           >
             <Plus size={14} />
@@ -107,8 +95,8 @@ export default function ComplexRow({
           type="button"
           onClick={handleDelete}
           className="p-2 text-gray-600 hover:text-red-400 active:text-red-500
-                     min-h-[40px] min-w-[40px] flex items-center justify-center
-                     transition-colors"
+                     min-h-[40px] min-w-[32px] -mr-2 flex items-center justify-center
+                     transition-colors flex-shrink-0"
           aria-label="Delete complex"
         >
           <Trash2 size={16} />

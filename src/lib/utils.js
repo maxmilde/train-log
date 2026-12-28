@@ -75,6 +75,23 @@ export function effectiveSetWeight(exType, exKg, setType, setKg) {
   return { type, kg: setKg ?? exKg, isBW: false }
 }
 
+// One key per distinct load ("bw", "single|24", "double|28"), for grouping and
+// comparing sets that were done at the same weight.
+export function weightKey(weightType, weightKg) {
+  return weightType === 'bodyweight' || weightKg == null ? 'bw' : `${weightType}|${weightKg}`
+}
+
+// The Log's top-level items in display order: main first, then auxiliary,
+// each group by its own display order.
+export function orderedDayItems(exercises, complexes) {
+  return [
+    ...(exercises ?? []).map(item => ({ kind: 'exercise', item })),
+    ...(complexes ?? []).map(item => ({ kind: 'complex', item })),
+  ].sort((a, b) =>
+    (a.item.isAux ? 1 : 0) - (b.item.isAux ? 1 : 0) ||
+    (a.item.displayOrder ?? 0) - (b.item.displayOrder ?? 0))
+}
+
 // Label for any (weight_type, weight_kg) pair.
 export function weightLabelFor(weightType, weightKg) {
   if (weightType === 'bodyweight' || weightKg == null) return 'BW'

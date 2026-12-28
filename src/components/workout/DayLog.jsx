@@ -6,8 +6,11 @@ import ComplexPicker from './ComplexPicker'
 import WorkoutSummary from './WorkoutSummary'
 import WorkoutTemplateBar from './WorkoutTemplateBar'
 import DayMuscles from '../muscles/DayMuscles'
-import { nameKey, complexSignature } from '../../lib/workoutTemplates'
-import { DIFFICULTIES, toDateStr } from '../../lib/utils'
+import { SortableList, SortableItem } from './Sortable'
+import { nameKey, complexGhostKey } from '../../lib/workoutTemplates'
+import { DIFFICULTIES, toDateStr, orderedDayItems, effectiveSetWeight } from '../../lib/utils'
+
+const AUX_DIVIDER = 'aux-divider'
 
 export default function DayLog({
   state,
@@ -33,10 +36,11 @@ export default function DayLog({
   onSaveTemplate,
   onLoadTemplate,
   onUnlinkTemplate,
+  onTemplateEdited,
   onSubmit,
   onDeleteDay,
   onDateChange,
-  onMoveItem,
+  onReorderItems,
 }) {
   const { date, difficulty, durationMinutes, notes, exercises, complexes = [], submitted } = state
   const [showComplexPicker, setShowComplexPicker] = useState(false)
@@ -49,15 +53,31 @@ export default function DayLog({
 
   const accentBorder = 'hover:border-green-600 hover:text-green-400'
 
-  // Merged, ordered list of items (top-level exercises + complexes) so the
-  // user's chosen order is preserved regardless of insertion type.
-  const orderedItems = [
-    ...exercises.map(ex => ({ kind: 'exercise', item: ex, sortKey: ex.displayOrder ?? 0 })),
-    ...complexes.map(cx => ({ kind: 'complex', item: cx, sortKey: cx.displayOrder ?? 0 })),
-  ].sort((a, b) => a.sortKey - b.sortKey)
+  // Merged, ordered list of items (top-level exercises + complexes): main ones first,
+  // then auxiliary ones below a divider. Dragging an item across the divider moves it
+  // between the two groups.
+  const orderedItems = orderedDayItems(exercises, complexes)
+  const idOf = ({ kind, item }) => `${kind === 'exercise' ? 'ex' : 'cx'}-${item.id}`
+  const mainItems = orderedItems.filter(e => !e.item.isAux)
+  const auxItems = orderedItems.filter(e => e.item.isAux)
+  const hasAux = auxItems.length > 0
+  const sortableIds = [
+    ...mainItems.map(idOf),
+    ...(hasAux ? [AUX_DIVIDER, ...auxItems.map(idOf)] : []),
+  ]
+  const byId = new Map(orderedItems.map(e => [idOf(e), e]))
 
-  // Grey targets from the saved workout's best session, matched by exercise name +
-  // occurrence (and complex structure + occurrence), so reordering doesn't break them.
+  function handleReorder(newIds) {
+    const divider = newIds.indexOf(AUX_DIVIDER)
+    onReorderItems(newIds
+      .map((id, i) => ({ id, isAux: divider >= 0 && i > divider }))
+      .filter(e => e.id !== AUX_DIVIDER)
+      .map(({ id, isAux }) => ({ kind: byId.get(id).kind, id: byId.get(id).item.id, isAux })))
+  }
+
+  // Grey targets from the saved workout's past sessions, matched by exercise name +
+  // occurrence (and complex structure + weights + occurrence), so reordering doesn't
+  // break them. Exercise targets come per weight; ExerciseRow picks the matching ones.
   const seenEx = new Map()
   const seenCx = new Map()
   const ghostFor = ({ kind, item }) => {
@@ -68,14 +88,21 @@ export default function DayLog({
       seenEx.set(base, n + 1)
       return ghosts.exerciseSets.get(`${base}#${n}`)
     }
-    const sig = complexSignature(item.exercises.map(e => e.exerciseName))
+    const sig = complexGhostKey(item.exercises
+      .filter(e => e.exerciseName && e.sets[0]?.reps != null)
+      .map(e => {
+        const w = effectiveSetWeight(e.weightType, e.weightKg, e.sets[0].weightType, e.sets[0].weightKg)
+        return { name: e.exerciseName, weightType: w.type, weightKg: w.kg }
+      }))
     const n = seenCx.get(sig) ?? 0
     seenCx.set(sig, n + 1)
     return ghosts.complexRounds.get(`${sig}#${n}`)
   }
-  const itemGhosts = orderedItems.map(ghostFor)
+  const ghostById = new Map(orderedItems.map(e => [idOf(e), ghostFor(e)]))
 
   const hasContent = exercises.length > 0 || complexes.length > 0
+  const fastest = templateInfo?.fastest ?? null
+  const beatFastest = fastest != null && durationMinutes > 0 && durationMinutes <= fastest
 
   return (
     <div className="px-4 pt-4 pb-8 space-y-4">
@@ -117,67 +144,72 @@ export default function DayLog({
         templateId={state.templateId}
         templateInfo={templateInfo}
         hasContent={hasContent}
+        hasAux={hasAux}
         onSave={onSaveTemplate}
         onLoad={onLoadTemplate}
         onUnlink={onUnlinkTemplate}
+        onEdited={onTemplateEdited}
       />
 
       {/* Exercise + Complex list */}
       <div className="space-y-3">
-        {orderedItems.map(({ kind, item }, index) => {
-          const canMoveUp = index > 0
-          const canMoveDown = index < orderedItems.length - 1
-          const showReorder = orderedItems.length > 1
-
-          if (kind === 'exercise') {
-            const ex = item
+        <SortableList ids={sortableIds} onReorder={handleReorder}>
+          {sortableIds.map(id => {
+            if (id === AUX_DIVIDER) {
+              return (
+                <SortableItem key={id} id={id} fixed>
+                  {() => (
+                    <div className="flex items-center gap-2 py-1">
+                      <span className="text-[10px] text-yellow-600 uppercase tracking-wider font-semibold">
+                        Auxiliary
+                      </span>
+                      <span className="flex-1 h-px bg-yellow-700/50" />
+                    </div>
+                  )}
+                </SortableItem>
+              )
+            }
+            const { kind, item } = byId.get(id)
+            const showHandle = orderedItems.length > 1
             return (
-              <ExerciseRow
-                key={`ex-${ex.id}`}
-                exercise={ex}
-                exerciseNames={exerciseNames}
-                ghostReps={itemGhosts[index]}
-                showReorder={showReorder}
-                canMoveUp={canMoveUp}
-                canMoveDown={canMoveDown}
-                onMoveUp={() => onMoveItem(index, index - 1)}
-                onMoveDown={() => onMoveItem(index, index + 1)}
-                onUpdate={patch => onUpdateExercise(ex.id, patch)}
-                onDelete={() => onDeleteExercise(ex.id)}
-                onAddSet={() => onAddSet(ex.id)}
-                onUpdateSet={(setId, patch) => onUpdateSet(ex.id, setId, patch)}
-                onDeleteSet={setId => onDeleteSet(ex.id, setId)}
-              />
+              <SortableItem key={id} id={id}>
+                {handle => kind === 'exercise' ? (
+                  <ExerciseRow
+                    exercise={item}
+                    exerciseNames={exerciseNames}
+                    ghostByWeight={ghostById.get(id)}
+                    dragHandle={showHandle ? handle : null}
+                    onUpdate={patch => onUpdateExercise(item.id, patch)}
+                    onDelete={() => onDeleteExercise(item.id)}
+                    onAddSet={() => onAddSet(item.id)}
+                    onUpdateSet={(setId, patch) => onUpdateSet(item.id, setId, patch)}
+                    onDeleteSet={setId => onDeleteSet(item.id, setId)}
+                  />
+                ) : (
+                  <ComplexRow
+                    complex={item}
+                    exerciseNames={exerciseNames}
+                    ghostRounds={ghostById.get(id)}
+                    dragHandle={showHandle ? handle : null}
+                    onUpdate={patch => onUpdateComplex(item.id, patch)}
+                    onDelete={() => onDeleteComplex(item.id)}
+                    onAddExercise={() => onAddExerciseToComplex(item.id)}
+                    onUpdateExercise={(exId, patch) => onUpdateComplexExercise(item.id, exId, patch)}
+                    onUpdateSet={(exId, patch) => onUpdateComplexSet(item.id, exId, patch)}
+                    onDeleteExercise={exId => onDeleteComplexExercise(item.id, exId)}
+                    onLoadTemplate={template => onLoadComplexTemplate(item.id, template)}
+                  />
+                )}
+              </SortableItem>
             )
-          }
-          const cx = item
-          return (
-            <ComplexRow
-              key={`cx-${cx.id}`}
-              complex={cx}
-              exerciseNames={exerciseNames}
-              ghostRounds={itemGhosts[index]}
-              showReorder={showReorder}
-              canMoveUp={canMoveUp}
-              canMoveDown={canMoveDown}
-              onMoveUp={() => onMoveItem(index, index - 1)}
-              onMoveDown={() => onMoveItem(index, index + 1)}
-              onUpdate={patch => onUpdateComplex(cx.id, patch)}
-              onDelete={() => onDeleteComplex(cx.id)}
-              onAddExercise={() => onAddExerciseToComplex(cx.id)}
-              onUpdateExercise={(exId, patch) => onUpdateComplexExercise(cx.id, exId, patch)}
-              onUpdateSet={(exId, patch) => onUpdateComplexSet(cx.id, exId, patch)}
-              onDeleteExercise={exId => onDeleteComplexExercise(cx.id, exId)}
-              onLoadTemplate={template => onLoadComplexTemplate(cx.id, template)}
-            />
-          )
-        })}
+          })}
+        </SortableList>
 
         {/* Add buttons row */}
         <div className="flex gap-3">
           <button
             type="button"
-            onClick={onAddExercise}
+            onClick={() => onAddExercise()}
             className={`flex-1 py-4 rounded-2xl border-2 border-dashed border-gray-700
                        text-gray-500 text-sm font-medium
                        ${accentBorder}
@@ -200,6 +232,21 @@ export default function DayLog({
             Add Complex
           </button>
         </div>
+
+        {/* Extras on top of the main workout; they sit below the Auxiliary line */}
+        {hasContent && (
+          <button
+            type="button"
+            onClick={() => onAddExercise({ aux: true })}
+            className="w-full py-2.5 rounded-xl border border-dashed border-yellow-800/50
+                       text-yellow-600 text-xs font-medium
+                       active:bg-yellow-950/30 transition-colors
+                       flex items-center justify-center gap-2"
+          >
+            <Plus size={12} />
+            Auxiliary exercise
+          </button>
+        )}
 
         {showComplexPicker && (
           <ComplexPicker
@@ -231,12 +278,19 @@ export default function DayLog({
             inputMode="numeric"
             value={durationMinutes ?? ''}
             onChange={e => onDurationChange(e.target.value === '' ? null : Number(e.target.value))}
-            placeholder=""
-            className="w-24 rounded-xl bg-gray-800 border border-gray-700
-                       px-4 py-3 text-xl text-gray-100 text-center min-h-[52px]
-                       focus:outline-none focus:border-green-500"
+            placeholder={fastest != null ? String(fastest) : ''}
+            className={`w-24 rounded-xl bg-gray-800 border border-gray-700
+                       px-4 py-3 text-xl text-center min-h-[52px] placeholder-gray-600
+                       focus:outline-none focus:border-green-500
+                       ${beatFastest ? 'text-green-400' : 'text-gray-100'}`}
           />
           <span className="text-gray-500 text-sm">minutes</span>
+          {/* Quickest past session of the loaded workout: the time to beat */}
+          {fastest != null && (
+            <span className={`ml-auto text-xs ${beatFastest ? 'text-green-400' : 'text-gray-600'}`}>
+              best {fastest} min
+            </span>
+          )}
         </div>
       </div>
 

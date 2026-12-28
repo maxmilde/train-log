@@ -115,29 +115,42 @@ export default function WorkoutSummary({ exercises, complexes = [], durationMinu
   )
 }
 
-// Per-exercise total reps today vs that exercise's best session of this saved workout
-// (the same numbers the grey targets came from), plus time vs the quickest session.
-// No workout-wide total: exercises are compared one by one.
+// Per exercise and weight: total reps today vs the most that exercise ever got at that
+// same weight in one session of this saved workout (the same rule as the grey targets).
+// A weight used for the first time has nothing to be compared with. Plus time vs the
+// quickest session. No workout-wide total: exercises are compared one by one.
 function BestComparison({ name, bestTotals, fastest, durationMinutes, exercises, complexes, formatDuration }) {
   const today = exerciseTotalsForState(exercises, complexes)
+  const label = (t) => (t.weightType === 'bodyweight' || t.weightKg == null
+    ? t.name
+    : `${weightLabelFor(t.weightType, t.weightKg)} ${t.name}`)
+  const nameOf = (t) => t.name.trim().toLowerCase()
+  const doneToday = new Set([...today.values()].map(nameOf))
 
-  const keys = [...new Set([...bestTotals.keys(), ...today.keys()])]
-  const rows = keys
-    .map(k => ({
-      name: today.get(k)?.name ?? bestTotals.get(k)?.name,
-      now: today.get(k)?.reps ?? 0,
-      before: bestTotals.get(k)?.reps ?? 0,
-    }))
-    .filter(r => r.now > 0 || r.before > 0)
+  const rows = [
+    ...[...today].map(([k, t]) => ({ label: label(t), now: t.reps, before: bestTotals.get(k)?.reps ?? null })),
+    // Exercises of the saved workout that weren't done today at any weight
+    ...[...bestTotals.values()]
+      .filter(t => !doneToday.has(nameOf(t)))
+      .map(t => ({ label: label(t), now: 0, before: t.reps })),
+  ]
 
   return (
     <div className="pt-3 border-t border-gray-700 space-y-2">
       <p className="text-[10px] text-gray-500 uppercase tracking-wider">
         vs best “{name}”
       </p>
-      {rows.map((r, i) => (
-        <DeltaRow key={i} label={r.name} now={r.now} before={r.before} />
-      ))}
+      {rows.map((r, i) => (r.before == null ? (
+        <div key={i} className="flex items-center justify-between gap-3">
+          <span className="text-sm text-gray-300 truncate">{r.label}</span>
+          <span className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+            <span className="text-sm text-gray-100">{r.now}</span>
+            <span className="text-[11px] text-gray-500">first time at this weight</span>
+          </span>
+        </div>
+      ) : (
+        <DeltaRow key={i} label={r.label} now={r.now} before={r.before} />
+      )))}
       {fastest != null && durationMinutes > 0 && (
         <div className="pt-2 border-t border-gray-700/60">
           <DeltaRow

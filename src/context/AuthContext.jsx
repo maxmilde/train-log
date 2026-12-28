@@ -20,15 +20,23 @@ export function AuthProvider({ children }) {
       setIsPasswordRecovery(true)
     }
 
+    // Supabase re-announces the session (with a brand-new user object) every time the
+    // app comes back to the foreground. Keep the same object while it's the same person,
+    // otherwise every screen would reload its data and drop what's on it.
+    const applyUser = (session) => {
+      const next = session?.user ?? null
+      setUser(prev => (prev?.id === next?.id ? prev : next))
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session)
-      setUser(session?.user ?? null)
+      applyUser(session)
     })
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
         setSession(session)
-        setUser(session?.user ?? null)
+        applyUser(session)
         if (event === 'PASSWORD_RECOVERY') {
           setIsPasswordRecovery(true)
         }
