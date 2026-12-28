@@ -1,5 +1,5 @@
 import { Trophy, Clock, TrendingUp, TrendingDown, Minus } from 'lucide-react'
-import { weightLabelFor, repsAreParSide, effectiveSetWeight } from '../../lib/utils'
+import { weightLabelFor, repsAreParSide, effectiveSetWeight, formatSeconds, setAmount } from '../../lib/utils'
 import { exerciseTotalsForState } from '../../lib/workoutTemplates'
 import DayMuscles from '../muscles/DayMuscles'
 
@@ -14,29 +14,32 @@ export default function WorkoutSummary({ exercises, complexes = [], durationMinu
   const groups = []
   const groupMap = new Map()
 
-  const addSet = (exerciseName, exWeightType, exWeightKg, set, extraMultiplier = 1) => {
-    if (set.reps == null || set.reps === 0) return
-    const { type, kg } = effectiveSetWeight(exWeightType, exWeightKg, set.weightType, set.weightKg)
-    const key = `${exerciseName}|${type}|${kg ?? 'bw'}`
+  // Timed exercises (planks, carries) add up seconds instead of reps
+  const addSet = (ex, set, extraMultiplier = 1) => {
+    const timed = !!ex.isTimed
+    const amount = setAmount(timed, set)
+    if (amount == null || amount === 0) return
+    const { type, kg } = effectiveSetWeight(ex.weightType, ex.weightKg, set.weightType, set.weightKg)
+    const key = `${ex.exerciseName}|${type}|${kg ?? 'bw'}|${timed}`
     if (!groupMap.has(key)) {
-      const group = { exerciseName, weightType: type, weightKg: kg, totalReps: 0 }
+      const group = { exerciseName: ex.exerciseName, weightType: type, weightKg: kg, totalReps: 0, timed }
       groupMap.set(key, group)
       groups.push(group)
     }
-    groupMap.get(key).totalReps += (set.reps ?? 0) * (set.rounds ?? 1) * extraMultiplier
+    groupMap.get(key).totalReps += amount * (set.rounds ?? 1) * extraMultiplier
   }
 
   // Top-level exercises
   for (const ex of exercises ?? []) {
     if (!ex.exerciseName) continue
-    for (const set of ex.sets) addSet(ex.exerciseName, ex.weightType, ex.weightKg, set, 1)
+    for (const set of ex.sets) addSet(ex, set, 1)
   }
   // Complex-linked exercises: multiply each contribution by complex.rounds
   for (const cx of complexes ?? []) {
     const mult = cx.rounds ?? 1
     for (const ex of cx.exercises ?? []) {
       if (!ex.exerciseName) continue
-      for (const set of ex.sets) addSet(ex.exerciseName, ex.weightType, ex.weightKg, set, mult)
+      for (const set of ex.sets) addSet(ex, set, mult)
     }
   }
 
@@ -51,6 +54,7 @@ export default function WorkoutSummary({ exercises, complexes = [], durationMinu
 
   function formatReps(g) {
     if (g.totalReps === 0) return '0'
+    if (g.timed) return formatSeconds(g.totalReps)
     // Per-side "X/X" only for kettlebell singles — not for the 10kg vest.
     if (repsAreParSide(g.weightType)) {
       return `${g.totalReps}/${g.totalReps}`
@@ -128,11 +132,11 @@ function BestComparison({ name, bestTotals, fastest, durationMinutes, exercises,
   const doneToday = new Set([...today.values()].map(nameOf))
 
   const rows = [
-    ...[...today].map(([k, t]) => ({ label: label(t), now: t.reps, before: bestTotals.get(k)?.reps ?? null })),
+    ...[...today].map(([k, t]) => ({ label: label(t), now: t.reps, before: bestTotals.get(k)?.reps ?? null, timed: t.timed })),
     // Exercises of the saved workout that weren't done today at any weight
     ...[...bestTotals.values()]
       .filter(t => !doneToday.has(nameOf(t)))
-      .map(t => ({ label: label(t), now: 0, before: t.reps })),
+      .map(t => ({ label: label(t), now: 0, before: t.reps, timed: t.timed })),
   ]
 
   return (
@@ -144,12 +148,12 @@ function BestComparison({ name, bestTotals, fastest, durationMinutes, exercises,
         <div key={i} className="flex items-center justify-between gap-3">
           <span className="text-sm text-gray-300 truncate">{r.label}</span>
           <span className="flex items-center gap-2 whitespace-nowrap tabular-nums">
-            <span className="text-sm text-gray-100">{r.now}</span>
+            <span className="text-sm text-gray-100">{r.timed ? formatSeconds(r.now) : r.now}</span>
             <span className="text-[11px] text-gray-500">first time at this weight</span>
           </span>
         </div>
       ) : (
-        <DeltaRow key={i} label={r.label} now={r.now} before={r.before} />
+        <DeltaRow key={i} label={r.label} now={r.now} before={r.before} format={r.timed ? formatSeconds : undefined} />
       )))}
       {fastest != null && durationMinutes > 0 && (
         <div className="pt-2 border-t border-gray-700/60">
@@ -174,7 +178,7 @@ function DeltaRow({ label, now, before, bold = false, lowerIsBetter = false, for
   const worse = lowerIsBetter ? diff > 0 : diff < 0
   const Icon = better ? TrendingUp : worse ? TrendingDown : Minus
   const tone = better ? 'text-green-400' : worse ? 'text-red-400' : 'text-gray-500'
-  const diffStr = lowerIsBetter ? `${diff > 0 ? '+' : diff < 0 ? '−' : ''}${format(Math.abs(diff)) ?? 0}` : `${diff > 0 ? '+' : ''}${diff}`
+  const diffStr = `${diff > 0 ? '+' : diff < 0 ? '−' : ''}${format(Math.abs(diff)) ?? 0}`
   return (
     <div className="flex items-center justify-between gap-3">
       <span className={`text-sm truncate ${bold ? 'text-gray-100 font-semibold' : 'text-gray-300'}`}>{label}</span>

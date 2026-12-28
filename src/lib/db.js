@@ -2,11 +2,37 @@ import { supabase } from './supabase'
 import {
   getPeriodStart, getPeriodEnd, getPeriodKey, shiftPeriod,
   formatPeriodLabel, formatPeriodShort, toDateStr, defaultsToBodyweight, excludedFromLoad, effectiveSetWeight,
+  weightLabelFor, newId,
 } from './utils'
 import { classify, classificationFromRow, addSets } from './muscles'
 import {
   normalizeTemplateSession, complexSignature, nameKey, sanitizeStructure, structureFromSessions,
 } from './workoutTemplates'
+import { planWorkoutCopy } from './workoutCopy'
+
+// Supabase returns at most 1000 rows per request. Anything that reads a whole table
+// goes through here, which keeps asking for the next page until it has every row.
+// `build` must return a fresh query each time, selected with { count: 'exact' }.
+const PAGE_SIZE = 1000
+async function fetchAll(build) {
+  const rows = []
+  let total = Infinity
+  while (rows.length < total) {
+    const { data, error, count } = await build()
+      .order('id', { ascending: true })
+      .range(rows.length, rows.length + PAGE_SIZE - 1)
+    if (error) throw error
+    if (!data || data.length === 0) break
+    rows.push(...data)
+    if (count != null) total = count
+    else if (data.length < PAGE_SIZE) break
+  }
+  return rows
+}
+const ALL = { count: 'exact' }
+
+// What a stored set counts: seconds for a timed exercise, reps otherwise
+const rowAmount = (ex, set) => (ex.is_timed ? set.duration_seconds : set.reps) ?? null
 
 // ── USER SETTINGS ──────────────────────────────────────────────────────────────
 
@@ -46,9 +72,8 @@ export async function saveSuggestExcluded(userId, names) {
 
 // ── WORKOUT DAYS ────────────────────────────────────────────────────────────────
 
-export async function getDaysForYear(userId, year) {
-  const start = `${year}-01-01`
-  const end   = `${year}-12-31`
+// Days between two 'yyyy-MM-dd' dates, inclusive, oldest first
+export async function getDaysInRange(userId, start, end) {
   const { data, error } = await supabase
     .from('workout_days')
     .select('*')
@@ -58,6 +83,19 @@ export async function getDaysForYear(userId, year) {
     .order('date', { ascending: true })
   if (error) throw error
   return data ?? []
+}
+
+// The year of the very first logged day (null if nothing is logged yet)
+export async function getFirstYear(userId) {
+  const { data, error } = await supabase
+    .from('workout_days')
+    .select('date')
+    .eq('user_id', userId)
+    .order('date', { ascending: true })
+    .limit(1)
+  if (error) throw error
+  const first = data?.[0]?.date
+  return first ? Number(first.slice(0, 4)) : null
 }
 
 export async function getDayFull(userId, date) {
@@ -116,7 +154,7 @@ export async function deleteDay(dayId) {
 // ── WORKOUT EXERCISES ───────────────────────────────────────────────────────────
 
 export async function upsertExercise(userId, workoutDayId, exercise) {
-  const { id, exercise_name, weight_kg, weight_type, display_order, complex_id, is_auxiliary } = exercise
+  const { id, exercise_name, weight_kg, weight_type, display_order, complex_id, is_auxiliary, is_timed } = exercise
   const payload = {
     user_id: userId,
     workout_day_id: workoutDayId,
@@ -127,6 +165,7 @@ export async function upsertExercise(userId, workoutDayId, exercise) {
   }
   if (complex_id !== undefined) payload.complex_id = complex_id
   if (is_auxiliary !== undefined) payload.is_auxiliary = is_auxiliary
+  if (is_timed !== undefined) payload.is_timed = is_timed
   if (id) payload.id = id
 
   const { data, error } = await supabase
@@ -195,26 +234,34 @@ export async function saveItemOrder(items, withAux) {
 // Volume analytics — returns everything the Volume tab needs for a granularity + reference date.
 // Fetches ALL submitted sets ever, then aggregates client-side (fast enough for personal-use DBs).
 export async function getVolumeAnalytics(userId, granularity, referenceDate) {
-  const { data, error } = await supabase
+  const data = await fetchAll(() => supabase
     .from('workout_exercises')
     .select(`
-      exercise_name, weight_kg, weight_type, complex_id,
+      *,
       workout_days!inner(date, submitted),
-      exercise_sets(reps, weight_kg, weight_type, rounds),
+      exercise_sets(reps, duration_seconds, weight_kg, weight_type, rounds),
       workout_complexes(rounds)
-    `)
+    `, ALL)
     .eq('user_id', userId)
-    .eq('workout_days.submitted', true)
-  if (error) throw error
+    .eq('workout_days.submitted', true))
 
   // Flatten every set into (name, type, weight, date, effective_reps, load_kg_reps).
+  // Timed sets (planks, carries) have no reps: they stay out of reps and load, and
+  // only count as sets on the muscle map.
   const records = []
-  for (const ex of data ?? []) {
+  const timedSets = []
+  for (const ex of data) {
     if (!ex.exercise_name) continue
     const day = ex.workout_days
     if (!day?.submitted) continue
     const complexRounds = ex.workout_complexes?.rounds ?? 1
     for (const set of ex.exercise_sets ?? []) {
+      if (ex.is_timed) {
+        if (set.duration_seconds > 0) {
+          timedSets.push({ name: ex.exercise_name, date: day.date, multiplier: (set.rounds ?? 1) * complexRounds })
+        }
+        continue
+      }
       if (set.reps == null) continue
       const { type, kg, isBW } = effectiveSetWeight(ex.weight_type, ex.weight_kg, set.weight_type, set.weight_kg)
       const effReps = (set.reps ?? 0) * (set.rounds ?? 1) * complexRounds
@@ -266,6 +313,10 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
   for (const r of records) {
     if (getPeriodKey(granularity, r.date) !== currentKey) continue
     addSets(periodExerciseSets, r.name, r.rawReps, r.setMultiplier)
+  }
+  for (const t of timedSets) {
+    if (getPeriodKey(granularity, t.date) !== currentKey) continue
+    addSets(periodExerciseSets, t.name, null, t.multiplier)   // each hold is one set
   }
   const currentStart = getPeriodStart(granularity, referenceDate)
   const currentEnd   = getPeriodEnd(granularity, referenceDate)
@@ -424,19 +475,18 @@ export async function getVolumeAnalytics(userId, granularity, referenceDate) {
 // Templates: distinct past complexes (by ordered exercise-name signature),
 // most-recent version returned. Used by the "Load previous complex" picker.
 export async function getComplexTemplates(userId) {
-  const { data, error } = await supabase
+  const data = await fetchAll(() => supabase
     .from('workout_complexes')
     .select(`
       id, rounds, workout_day_id,
       workout_days(date, submitted),
       workout_exercises(id, exercise_name, weight_kg, weight_type, display_order, exercise_sets(reps, weight_kg, weight_type, rounds, set_number))
-    `)
-    .eq('user_id', userId)
-  if (error) throw error
+    `, ALL)
+    .eq('user_id', userId))
 
   // One session per submitted, non-empty complex
   const sessions = []
-  for (const cx of data ?? []) {
+  for (const cx of data) {
     if (!cx.workout_days?.submitted) continue
     const exs = (cx.workout_exercises ?? [])
       .slice()
@@ -543,6 +593,7 @@ export async function applyComplexTemplate(userId, complexId, workoutDayId, temp
 
 // PostgREST's "column not found": the structure column hasn't been added yet
 const MISSING_COLUMN = new Set(['PGRST204', '42703'])
+export const isMissingColumn = (error) => MISSING_COLUMN.has(error?.code)
 
 export async function getWorkoutTemplates(userId) {
   const { data, error } = await supabase
@@ -708,6 +759,7 @@ export async function loadTemplateIntoDay(userId, dayId, templateId, startOrder 
     : { weightKg: 24, weightType: 'single' }
   // Only sent when true, so loading works before the auxiliary column exists
   const auxField = (item) => (item.aux ? { is_auxiliary: true } : {})
+  const timedField = (item) => (item.timed ? { is_timed: true } : {})
 
   const occ = new Map()
   const occCx = new Map()
@@ -732,6 +784,7 @@ export async function loadTemplateIntoDay(userId, dayId, templateId, startOrder 
           weight_type: first.weightType,
           display_order: order++,
           ...auxField(item),
+          ...timedField(item),
         })
         .select('id')
         .single()
@@ -844,6 +897,7 @@ export async function deleteEmptySetsForDay(userId, dayId) {
     .delete()
     .in('workout_exercise_id', ids)
     .is('reps', null)
+    .is('duration_seconds', null)   // a timed set has seconds instead of reps
   if (error) throw error
 }
 
@@ -858,13 +912,11 @@ export async function deleteSet(setId) {
 // ── AUTOCOMPLETE & PERSONAL BESTS ──────────────────────────────────────────────
 
 export async function getExerciseNames(userId) {
-  const { data, error } = await supabase
+  const data = await fetchAll(() => supabase
     .from('workout_exercises')
-    .select('exercise_name')
-    .eq('user_id', userId)
-    .order('exercise_name')
-  if (error) throw error
-  const names = [...new Set((data ?? []).map(r => r.exercise_name).filter(Boolean))]
+    .select('exercise_name', ALL)
+    .eq('user_id', userId))
+  const names = [...new Set(data.map(r => r.exercise_name).filter(Boolean))]
   return names.sort()
 }
 
@@ -874,19 +926,27 @@ export async function getExerciseNames(userId) {
 export async function getSuggestionStats(userId, daysBack = 30) {
   const since = new Date()
   since.setDate(since.getDate() - daysBack)
-  const sinceStr = since.toISOString().split('T')[0]
+  const sinceStr = toDateStr(since)
 
   // 1) Fetch ALL exercises (for the catalog of names + their typical configs)
-  const { data: allExs, error: allErr } = await supabase
+  const allExs = await fetchAll(() => supabase
     .from('workout_exercises')
-    .select('exercise_name, weight_kg, weight_type, complex_id, workout_days(date, submitted), exercise_sets(reps, rounds), workout_complexes(rounds)')
-    .eq('user_id', userId)
-  if (allErr) throw allErr
+    .select('exercise_name, weight_kg, weight_type, complex_id, workout_days(date, submitted), exercise_sets(reps, rounds, weight_kg, weight_type, set_number), workout_complexes(rounds)', ALL)
+    .eq('user_id', userId))
+
+  // The weight an exercise was really done at lives on its sets (the exercise row
+  // keeps the 24kg it was created with): take the last set that has reps.
+  const lastWeight = (ex) => {
+    const sets = (ex.exercise_sets ?? []).slice().sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))
+    const set = [...sets].reverse().find(st => st.reps != null) ?? sets[sets.length - 1]
+    const w = effectiveSetWeight(ex.weight_type, ex.weight_kg, set?.weight_type, set?.weight_kg)
+    return { weight_kg: w.kg ?? null, weight_type: w.type }
+  }
 
   // Aggregate into per-name buckets
   const stats = new Map()
 
-  for (const ex of allExs ?? []) {
+  for (const ex of allExs) {
     const name = ex.exercise_name
     if (!name) continue
     const day = ex.workout_days
@@ -900,17 +960,15 @@ export async function getSuggestionStats(userId, daysBack = 30) {
         recentSessions: 0,
         recentReps: 0,
         lastDate: null,
-        // Most-used config (latest)
-        weight_kg: ex.weight_kg,
-        weight_type: ex.weight_type,
+        // Weight of the most recent session
+        ...lastWeight(ex),
       })
     }
     const s = stats.get(name)
     s.allSessions += 1
     if (!s.lastDate || day.date > s.lastDate) {
       s.lastDate = day.date
-      s.weight_kg = ex.weight_kg
-      s.weight_type = ex.weight_type
+      Object.assign(s, lastWeight(ex))
     }
     if (day.date >= sinceStr) {
       const complexRounds = ex.workout_complexes?.rounds ?? 1
@@ -968,14 +1026,10 @@ export async function createWorkoutFromSuggestions(userId, targetDate, suggestio
 
   const targetDay = await getOrCreateDay(userId, targetDate)
 
-  const { data: existingExs } = await supabase
-    .from('workout_exercises')
-    .select('display_order')
-    .eq('user_id', userId)
-    .eq('workout_day_id', targetDay.id)
-  const baseOrder = (existingExs ?? []).reduce((m, e) => Math.max(m, e.display_order ?? 0), -1) + 1
+  const baseOrder = await nextDayOrder(userId, targetDay.id)
 
   const rows = suggestions.map((s, i) => ({
+    id: newId(),
     user_id: userId,
     workout_day_id: targetDay.id,
     exercise_name: s.name,
@@ -986,118 +1040,111 @@ export async function createWorkoutFromSuggestions(userId, targetDate, suggestio
   const { error: insErr } = await supabase.from('workout_exercises').insert(rows)
   if (insErr) throw insErr
 
+  // One empty set each, at the suggested weight, ready to fill in
+  const { error: setErr } = await supabase.from('exercise_sets').insert(rows.map(r => ({
+    user_id: userId,
+    workout_exercise_id: r.id,
+    set_number: 1,
+    reps: null,
+    weight_kg: r.weight_kg,
+    weight_type: r.weight_type,
+    rounds: 1,
+  })))
+  if (setErr) throw setErr
+
   return targetDay
 }
 
-// Copy a previous workout's structure (top-level exercises + complexes with their inner
-// exercises) to a target date. Does NOT copy logged reps/sets. Appends if the target
-// day already has content.
-export async function copyWorkoutToDate(userId, sourceDayId, targetDate) {
-  // Read source exercises (both top-level and complex-linked)
-  const { data: sourceExs, error: srcErr } = await supabase
-    .from('workout_exercises')
-    .select('id, exercise_name, weight_kg, weight_type, display_order, complex_id, exercise_sets(reps, weight_kg, weight_type, rounds, set_number)')
-    .eq('user_id', userId)
-    .eq('workout_day_id', sourceDayId)
-    .order('display_order', { ascending: true })
-  if (srcErr) throw srcErr
+// The display order a new top-level item gets when appended to a day
+async function nextDayOrder(userId, dayId) {
+  const [{ data: exs, error: exErr }, { data: cxs, error: cxErr }] = await Promise.all([
+    supabase.from('workout_exercises').select('display_order').eq('user_id', userId).eq('workout_day_id', dayId).is('complex_id', null),
+    supabase.from('workout_complexes').select('display_order').eq('user_id', userId).eq('workout_day_id', dayId),
+  ])
+  if (exErr) throw exErr
+  if (cxErr) throw cxErr
+  return [...(exs ?? []), ...(cxs ?? [])].reduce((m, r) => Math.max(m, r.display_order ?? 0), -1) + 1
+}
 
-  // Read source complexes
-  const { data: sourceCxs, error: cxErr } = await supabase
-    .from('workout_complexes')
-    .select('id, rounds, display_order')
-    .eq('user_id', userId)
-    .eq('workout_day_id', sourceDayId)
-    .order('display_order', { ascending: true })
+// One insert needs the same columns on every row, and a column left out of a row would
+// be sent as NULL. So a column some rows use is spelled out on all of them, and a column
+// no row uses isn't sent at all (which also keeps this working without the newer columns).
+const OPTIONAL_COLUMN_BLANKS = { complex_id: null, is_auxiliary: false, is_timed: false }
+function sameColumns(rows) {
+  const keys = [...new Set(rows.flatMap(r => Object.keys(r)))]
+  return rows.map(r => Object.fromEntries(keys.map(k => [k, k in r ? r[k] : OPTIONAL_COLUMN_BLANKS[k]])))
+}
+
+// Copy a previous workout to a target date, ready to be done again: the same exercises
+// and complexes in the same order (auxiliary ones stay auxiliary), each exercise with as
+// many empty sets as it had, at the weights they were done at. Complexes keep their
+// per-round reps and start at 0 rounds. Things that were left empty are not copied.
+// Appends if the target day already has content.
+export async function copyWorkoutToDate(userId, sourceDayId, targetDate) {
+  const [{ data: sourceExs, error: srcErr }, { data: sourceCxs, error: cxErr }] = await Promise.all([
+    supabase.from('workout_exercises').select('*, exercise_sets(*)').eq('user_id', userId).eq('workout_day_id', sourceDayId),
+    supabase.from('workout_complexes').select('*').eq('user_id', userId).eq('workout_day_id', sourceDayId),
+  ])
+  if (srcErr) throw srcErr
   if (cxErr) throw cxErr
 
-  if ((!sourceExs || sourceExs.length === 0) && (!sourceCxs || sourceCxs.length === 0)) {
-    throw new Error('Source workout has nothing to copy')
-  }
+  const plan = planWorkoutCopy(sourceExs ?? [], sourceCxs ?? [])
+  if (plan.length === 0) throw new Error('Source workout has nothing to copy')
 
   const targetDay = await getOrCreateDay(userId, targetDate)
+  const baseOrder = await nextDayOrder(userId, targetDay.id)
 
-  // Compute base display order across BOTH tables so appended content follows any existing rows
-  const [{ data: existingExs }, { data: existingCxs }] = await Promise.all([
-    supabase.from('workout_exercises').select('display_order').eq('user_id', userId).eq('workout_day_id', targetDay.id),
-    supabase.from('workout_complexes').select('display_order').eq('user_id', userId).eq('workout_day_id', targetDay.id),
-  ])
-  const existingMax = Math.max(
-    (existingExs ?? []).reduce((m, e) => Math.max(m, e.display_order ?? 0), -1),
-    (existingCxs ?? []).reduce((m, c) => Math.max(m, c.display_order ?? 0), -1),
-  )
-  const baseOrder = existingMax + 1
-
-  // 1) Copy top-level exercises (complex_id IS NULL)
-  const topLevel = (sourceExs ?? []).filter(e => !e.complex_id)
-  if (topLevel.length > 0) {
-    const rows = topLevel.map((ex, i) => ({
+  // Ids are made here, so everything goes in with three inserts instead of one per row
+  const complexRows = []
+  const exerciseRows = []
+  const setRows = []
+  const addExercise = (src, weight, extra) => {
+    const id = newId()
+    exerciseRows.push({
+      id,
       user_id: userId,
       workout_day_id: targetDay.id,
-      exercise_name: ex.exercise_name,
-      weight_kg: ex.weight_kg,
-      weight_type: ex.weight_type,
-      display_order: baseOrder + i,
-    }))
-    const { error: insErr } = await supabase.from('workout_exercises').insert(rows)
-    if (insErr) throw insErr
+      exercise_name: src.name,
+      weight_kg: weight.kg ?? null,
+      weight_type: weight.type,
+      ...extra,
+    })
+    return id
   }
+  const addSet = (exerciseId, n, weight, reps = null) => setRows.push({
+    user_id: userId,
+    workout_exercise_id: exerciseId,
+    set_number: n,
+    reps,
+    weight_kg: weight.kg ?? null,
+    weight_type: weight.type,
+    rounds: 1,
+  })
 
-  // 2) Copy each complex: create the complex row, then insert its inner exercises + one implicit set per exercise
-  const complexOffset = baseOrder + topLevel.length
-  for (let cxIdx = 0; cxIdx < (sourceCxs ?? []).length; cxIdx++) {
-    const srcCx = sourceCxs[cxIdx]
-    const { data: newCx, error: newCxErr } = await supabase
-      .from('workout_complexes')
-      .insert({
-        user_id: userId,
-        workout_day_id: targetDay.id,
-        rounds: srcCx.rounds ?? 1,
-        display_order: complexOffset + cxIdx,
+  plan.forEach((item, i) => {
+    const display_order = baseOrder + i
+    const aux = item.aux ? { is_auxiliary: true } : {}
+    if (item.kind === 'exercise') {
+      const id = addExercise(item, item.sets[0], { display_order, ...aux, ...(item.timed ? { is_timed: true } : {}) })
+      item.sets.forEach((weight, n) => addSet(id, n + 1, weight))
+    } else {
+      const complexId = newId()
+      complexRows.push({ id: complexId, user_id: userId, workout_day_id: targetDay.id, rounds: 0, display_order, ...aux })
+      item.exercises.forEach((e, n) => {
+        const id = addExercise(e, e.weight, { display_order: n, complex_id: complexId })
+        addSet(id, 1, e.weight, e.reps)
       })
-      .select()
-      .single()
-    if (newCxErr) throw newCxErr
-
-    // Exercises that belonged to this source complex
-    const cxExercises = (sourceExs ?? []).filter(e => e.complex_id === srcCx.id)
-    for (let exIdx = 0; exIdx < cxExercises.length; exIdx++) {
-      const srcEx = cxExercises[exIdx]
-      // Insert the exercise
-      const { data: newEx, error: exInsErr } = await supabase
-        .from('workout_exercises')
-        .insert({
-          user_id: userId,
-          workout_day_id: targetDay.id,
-          exercise_name: srcEx.exercise_name,
-          weight_kg: srcEx.weight_kg,
-          weight_type: srcEx.weight_type,
-          display_order: exIdx,
-          complex_id: newCx.id,
-        })
-        .select()
-        .single()
-      if (exInsErr) throw exInsErr
-
-      // Copy the ONE implicit set structure (name/weight only — NOT reps).
-      // Prefer set_number=1 from the source; fall back to sensible defaults.
-      const templateSet = (srcEx.exercise_sets ?? [])
-        .slice()
-        .sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))[0]
-      const { error: setInsErr } = await supabase
-        .from('exercise_sets')
-        .insert({
-          user_id: userId,
-          workout_exercise_id: newEx.id,
-          set_number: 1,
-          reps: null,
-          weight_kg: templateSet?.weight_kg ?? srcEx.weight_kg,
-          weight_type: templateSet?.weight_type ?? srcEx.weight_type,
-          rounds: 1,
-        })
-      if (setInsErr) throw setInsErr
     }
+  })
+
+  if (complexRows.length > 0) {
+    const { error } = await supabase.from('workout_complexes').insert(sameColumns(complexRows))
+    if (error) throw error
   }
+  const { error: exInsErr } = await supabase.from('workout_exercises').insert(sameColumns(exerciseRows))
+  if (exInsErr) throw exInsErr
+  const { error: setInsErr } = await supabase.from('exercise_sets').insert(setRows)
+  if (setInsErr) throw setInsErr
 
   return targetDay
 }
@@ -1105,34 +1152,37 @@ export async function copyWorkoutToDate(userId, sourceDayId, targetDate) {
 // Catalog: list all unique exercises with usage stats.
 // Skips exercise instances that have zero non-empty sets so they don't inflate counts.
 export async function getExerciseCatalog(userId) {
-  const { data, error } = await supabase
+  const data = await fetchAll(() => supabase
     .from('workout_exercises')
-    .select('exercise_name, weight_type, weight_kg, complex_id, workout_days(date, submitted), exercise_sets(reps, rounds), workout_complexes(rounds)')
-    .eq('user_id', userId)
-  if (error) throw error
+    .select('*, workout_days(date, submitted), exercise_sets(reps, duration_seconds, rounds, weight_kg, weight_type), workout_complexes(rounds)', ALL)
+    .eq('user_id', userId))
 
   const map = new Map()
-  for (const ex of data ?? []) {
+  for (const ex of data) {
     const name = ex.exercise_name
     if (!name) continue
     const day = ex.workout_days
     if (!day?.submitted) continue
-    const nonEmptySets = (ex.exercise_sets ?? []).filter(s => s.reps != null)
+    const nonEmptySets = (ex.exercise_sets ?? []).filter(s => rowAmount(ex, s) != null)
     if (nonEmptySets.length === 0) continue
     const complexRounds = ex.workout_complexes?.rounds ?? 1
     if (!map.has(name)) {
-      map.set(name, { name, sessions: 0, lastDate: null, totalReps: 0, configs: new Set() })
+      map.set(name, { name, sessions: 0, lastDate: null, totalReps: 0, totalSeconds: 0, configs: new Set() })
     }
     const entry = map.get(name)
     entry.sessions += 1
     if (!entry.lastDate || day.date > entry.lastDate) entry.lastDate = day.date
-    entry.totalReps += nonEmptySets.reduce(
-      (a, s) => a + ((s.reps ?? 0) * (s.rounds ?? 1) * complexRounds),
+    const total = nonEmptySets.reduce(
+      (a, s) => a + (rowAmount(ex, s) * (s.rounds ?? 1) * complexRounds),
       0
     )
-    if (ex.weight_type === 'bodyweight') entry.configs.add('BW')
-    else if (ex.weight_type === 'double') entry.configs.add(`2×${ex.weight_kg}kg`)
-    else entry.configs.add(`${ex.weight_kg}kg`)
+    if (ex.is_timed) entry.totalSeconds += total
+    else entry.totalReps += total
+    // The weights it was really done at (they live on the sets)
+    for (const s of nonEmptySets) {
+      const w = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
+      entry.configs.add(weightLabelFor(w.type, w.kg))
+    }
   }
   return [...map.values()]
     .map(e => ({ ...e, configs: [...e.configs] }))
@@ -1250,55 +1300,42 @@ async function renameExerciseMuscles(userId, oldName, newName) {
   }
 }
 
-// PBs respect per-set type+weight overrides AND the rounds multiplier:
-//   - Each set's effective type/weight = per-set override or exercise default
-//   - "max single set" = best per-round reps (e.g. 10 x 5 rounds → best = 10, not 50)
-//   - "max session total volume" = sum of (reps * rounds) across matching sets
-//   - Empty sets (reps == null) skipped
-export async function getPersonalBest(userId, exerciseName, weightType, weightKg) {
-  if (!exerciseName) return null
-  // Also fetch parent complex's rounds so complex-linked exercises get their multiplier.
-  const { data, error } = await supabase
+// Every day an exercise was logged on, oldest first, for the Log's "PB" and "Last"
+// lines. Each set carries its real weight (own override, else the exercise's) and its
+// multiplier (its own rounds × the rounds of the complex it's in). Empty sets are left
+// out. Timed exercises count seconds in `amount` instead of reps.
+export async function getExerciseSessions(userId, exerciseName) {
+  if (!exerciseName) return []
+  const data = await fetchAll(() => supabase
     .from('workout_exercises')
-    .select('id, weight_kg, weight_type, complex_id, exercise_sets(reps, weight_kg, weight_type, rounds), workout_complexes(rounds)')
+    .select('*, workout_days(date), exercise_sets(set_number, reps, duration_seconds, weight_kg, weight_type, rounds), workout_complexes(rounds)', ALL)
     .eq('user_id', userId)
-    .eq('exercise_name', exerciseName)
-  if (error) throw error
-  if (!data || data.length === 0) return null
+    .eq('exercise_name', exerciseName))
 
-  let maxTotalReps = 0
-  let maxSingleSetReps = 0
-
-  for (const ex of data) {
-    const exDefaultType   = ex.weight_type
-    const exDefaultWeight = ex.weight_kg
-    const complexRounds   = ex.workout_complexes?.rounds ?? 1
-    const matchingSets = (ex.exercise_sets ?? []).filter(s => {
-      if (s.reps == null) return false
-      const eType = s.weight_type ?? exDefaultType
-      if (eType !== weightType) return false
-      if (weightType === 'bodyweight') return true
-      const eWeight = s.weight_kg ?? exDefaultWeight
-      return eWeight === weightKg
+  return data
+    .map(ex => {
+      const complexRounds = ex.complex_id ? (ex.workout_complexes?.rounds ?? 1) : 1
+      return {
+        dayId: ex.workout_day_id,
+        date: ex.workout_days?.date ?? null,
+        timed: !!ex.is_timed,
+        inComplex: !!ex.complex_id,
+        sets: (ex.exercise_sets ?? [])
+          .filter(s => rowAmount(ex, s) != null)
+          .sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))
+          .map(s => {
+            const w = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
+            return {
+              amount: rowAmount(ex, s),
+              multiplier: (s.rounds ?? 1) * complexRounds,
+              weightType: w.type,
+              weightKg: w.kg ?? null,
+            }
+          }),
+      }
     })
-    if (matchingSets.length === 0) continue
-    // Session total = sum(reps * per-set rounds * complex rounds)
-    const sessionTotal = matchingSets.reduce(
-      (sum, s) => sum + ((s.reps ?? 0) * (s.rounds ?? 1) * complexRounds),
-      0
-    )
-    // Best single set = max(reps) — per-round, NOT multiplied by rounds
-    const sessionMax = Math.max(...matchingSets.map(s => s.reps ?? 0))
-    if (sessionTotal > maxTotalReps) maxTotalReps = sessionTotal
-    if (sessionMax > maxSingleSetReps) maxSingleSetReps = sessionMax
-  }
-
-  return {
-    maxTotalReps,
-    maxSingleSetReps,
-    weight_kg: weightKg ?? null,
-    weight_type: weightType ?? 'single',
-  }
+    .filter(e => e.date && e.sets.length > 0)
+    .sort((a, b) => a.date.localeCompare(b.date))
 }
 
 export async function getWorkoutFeed(userId, { limit = 20, offset = 0 } = {}) {
@@ -1306,8 +1343,8 @@ export async function getWorkoutFeed(userId, { limit = 20, offset = 0 } = {}) {
     .from('workout_days')
     .select(`
       *,
-      workout_exercises(exercise_name, weight_kg, weight_type, complex_id, display_order, exercise_sets(reps, weight_kg, weight_type, set_number, rounds)),
-      workout_complexes(id, rounds, display_order)
+      workout_exercises(*, exercise_sets(reps, duration_seconds, weight_kg, weight_type, set_number, rounds)),
+      workout_complexes(*)
     `)
     .eq('user_id', userId)
     .eq('submitted', true)
@@ -1319,24 +1356,26 @@ export async function getWorkoutFeed(userId, { limit = 20, offset = 0 } = {}) {
 
 export async function getExerciseHistory(userId, exerciseName) {
   if (!exerciseName) return []
-  const { data, error } = await supabase
+  const data = await fetchAll(() => supabase
     .from('workout_exercises')
-    .select('id, weight_kg, weight_type, complex_id, workout_days(date), exercise_sets(set_number, reps, weight_kg, weight_type, rounds), workout_complexes(rounds)')
+    .select('*, workout_days(date), exercise_sets(set_number, reps, duration_seconds, weight_kg, weight_type, rounds), workout_complexes(rounds)', ALL)
     .eq('user_id', userId)
-    .eq('exercise_name', exerciseName)
-    .order('created_at', { ascending: true })
-  if (error) throw error
-  return (data ?? []).map(ex => {
+    .eq('exercise_name', exerciseName))
+  return data.map(ex => {
     const complexRounds = ex.workout_complexes?.rounds ?? 1
     return {
       date: ex.workout_days?.date,
       weight_kg: ex.weight_kg,
       weight_type: ex.weight_type,
       complex_rounds: complexRounds,
+      // Timed exercises: `reps` on each set below holds its seconds
+      timed: !!ex.is_timed,
       sets: (ex.exercise_sets ?? [])
-        .filter(s => s.reps != null)
+        .filter(s => rowAmount(ex, s) != null)
+        .sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))
         .map(s => ({
           ...s,
+          reps: rowAmount(ex, s),
           rounds: s.rounds ?? 1,
           complex_rounds: complexRounds,
           effective_weight_kg: s.weight_kg ?? ex.weight_kg,
@@ -1347,4 +1386,21 @@ export async function getExerciseHistory(userId, exerciseName) {
   // Drop entries with no date or zero non-empty sets — these are orphan
   // exercise rows from sessions where nothing was actually logged.
   .filter(e => e.date && e.sets.length > 0)
+  // By the day it was done on (not when the row was typed in), oldest first
+  .sort((a, b) => a.date.localeCompare(b.date))
+}
+
+// ── EXPORT ──────────────────────────────────────────────────────────────────────
+
+// Everything you've logged, for a spreadsheet: one row per set, oldest day first.
+// Returns the three tables as they are; lib/exportCsv.js lays them out.
+export async function getExportData(userId) {
+  const [days, exercises, complexes, templates] = await Promise.all([
+    fetchAll(() => supabase.from('workout_days').select('*', ALL).eq('user_id', userId)),
+    fetchAll(() => supabase.from('workout_exercises').select('*, exercise_sets(*)', ALL).eq('user_id', userId)),
+    fetchAll(() => supabase.from('workout_complexes').select('*', ALL).eq('user_id', userId)),
+    supabase.from('workout_templates').select('id, name').eq('user_id', userId)
+      .then(({ data, error }) => { if (error) throw error; return data ?? [] }),
+  ])
+  return { days, exercises, complexes, templates }
 }

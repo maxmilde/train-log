@@ -5,6 +5,9 @@ import { AuthProvider } from './context/AuthContext'
 import App from './App'
 import './lib/chartSetup'
 import './index.css'
+import { initPwa } from './lib/pwa'
+
+initPwa()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

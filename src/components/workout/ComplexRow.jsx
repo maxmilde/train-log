@@ -4,6 +4,7 @@ import ExerciseAutocomplete from './ExerciseAutocomplete'
 import ComplexPicker from './ComplexPicker'
 import { isVestType } from '../../lib/utils'
 import WeightControls from './WeightControls'
+import NumberField from './NumberField'
 
 export default function ComplexRow({
   complex,
@@ -26,13 +27,6 @@ export default function ComplexRow({
     const next = Math.max(0, Math.min(999, rounds + delta))
     if (next !== rounds) onUpdate({ rounds: next })
   }
-  function handleRoundsInput(e) {
-    const raw = e.target.value.replace(/[^0-9]/g, '')
-    if (raw === '') return
-    const n = Math.max(0, Math.min(999, parseInt(raw, 10)))
-    if (n !== rounds) onUpdate({ rounds: n })
-  }
-
   function handleDelete() {
     if (window.confirm(`Delete this complex and all ${complex.exercises.length} exercises inside it?`)) {
       onDelete()
@@ -65,11 +59,10 @@ export default function ComplexRow({
           >
             <Minus size={14} />
           </button>
-          <input
-            type="text"
-            inputMode="numeric"
+          <NumberField
             value={rounds}
-            onChange={handleRoundsInput}
+            min={0}
+            onCommit={n => onUpdate({ rounds: n })}
             className="w-10 bg-transparent text-center text-sm font-bold text-purple-300
                        focus:outline-none"
           />
@@ -191,55 +184,62 @@ function ComplexExerciseRow({ exercise, index, exerciseNames, onUpdate, onUpdate
     if (val !== set.reps) onUpdateSet({ reps: val })
   }
 
+  // Two lines, so the name stays readable on a narrow phone:
+  // name + bin on top, reps and weight underneath
   return (
-    <div className="flex items-center gap-1.5 bg-gray-900 border border-gray-700 rounded-xl p-2">
-      <span className="text-xs text-gray-600 w-5 text-right flex-shrink-0">{index}</span>
+    <div className="bg-gray-900 border border-gray-700 rounded-xl p-2 space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <span className="text-xs text-gray-600 w-5 text-right flex-shrink-0">{index}</span>
 
-      {/* Name */}
-      <div className="flex-1 min-w-0">
-        <ExerciseAutocomplete
-          value={exercise.exerciseName}
-          options={exerciseNames}
-          onChange={name => onUpdate({ exerciseName: name })}
-          className=""
-        />
+        {/* Name */}
+        <div className="flex-1 min-w-0">
+          <ExerciseAutocomplete
+            value={exercise.exerciseName}
+            options={exerciseNames}
+            onChange={name => onUpdate({ exerciseName: name })}
+            className=""
+          />
+        </div>
+
+        {/* Delete */}
+        <button
+          type="button"
+          onClick={onDelete}
+          className="p-1.5 text-gray-700 hover:text-red-400 active:text-red-500
+                     min-h-[40px] min-w-[32px] flex items-center justify-center
+                     transition-colors flex-shrink-0"
+          aria-label="Delete exercise from complex"
+        >
+          <Trash2 size={14} />
+        </button>
       </div>
 
-      {/* Reps input */}
-      <input
-        type="text"
-        inputMode="numeric"
-        pattern="[0-9]*"
-        value={repsStr}
-        onChange={handleRepsChange}
-        onFocus={() => { repsFocused.current = true }}
-        onBlur={handleRepsBlur}
-        placeholder="Reps"
-        className="w-14 rounded-md bg-gray-800 border border-gray-700
-                   px-2 py-2 text-gray-100 text-center text-sm min-h-[40px]
-                   focus:outline-none focus:border-green-500 flex-shrink-0"
-      />
+      <div className="flex items-center gap-1.5 pl-[26px]">
+        {/* Reps input */}
+        <input
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          value={repsStr}
+          onChange={handleRepsChange}
+          onFocus={() => { repsFocused.current = true }}
+          onBlur={handleRepsBlur}
+          placeholder="Reps"
+          className="w-16 rounded-md bg-gray-800 border border-gray-700
+                     px-2 py-2 text-gray-100 text-center text-sm min-h-[40px]
+                     focus:outline-none focus:border-green-500 flex-shrink-0"
+        />
+        <span className="text-[10px] text-gray-600 uppercase tracking-wider flex-1">per round</span>
 
-      <WeightControls
-        type={effectiveType}
-        kg={effectiveKg}
-        isBW={isBW}
-        isVest={isVest}
-        onChange={onUpdateSet}
-        compact
-      />
-
-      {/* Delete */}
-      <button
-        type="button"
-        onClick={onDelete}
-        className="p-1.5 text-gray-700 hover:text-red-400 active:text-red-500
-                   min-h-[40px] min-w-[32px] flex items-center justify-center
-                   transition-colors flex-shrink-0"
-        aria-label="Delete exercise from complex"
-      >
-        <Trash2 size={14} />
-      </button>
+        <WeightControls
+          type={effectiveType}
+          kg={effectiveKg}
+          isBW={isBW}
+          isVest={isVest}
+          onChange={onUpdateSet}
+          compact
+        />
+      </div>
     </div>
   )
 }

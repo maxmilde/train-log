@@ -1,38 +1,73 @@
-import { useState, useRef } from 'react'
-import { Trash2, Minus, Plus } from 'lucide-react'
-import { isVestType } from '../../lib/utils'
+import { useState, useRef, useEffect } from 'react'
+import { Trash2, Minus, Plus, Play, Square } from 'lucide-react'
+import { isVestType, formatSeconds } from '../../lib/utils'
 import WeightControls from './WeightControls'
+import NumberField from './NumberField'
+
+// Holds being timed right now, by set id → when they started. Kept outside the row so a
+// running hold survives switching tabs and coming back.
+const runningHolds = new Map()
 
 export default function SetRow({
   set,
   setNumber,
+  timed = false,        // the exercise is logged in seconds (plank, carry) instead of reps
   ghostReps,            // grey target from a saved workout's best session (optional)
   exerciseWeightType,   // exercise default — used only as initial fallback
   exerciseWeightKg,     // exercise default — used only as initial fallback
   onUpdate,
   onDelete,
 }) {
-  // Local state for reps — decoupled from parent while focused
-  const [repsStr, setRepsStr] = useState(set.reps != null ? String(set.reps) : '')
+  // The number this row holds: seconds for a timed exercise, reps otherwise
+  const field = timed ? 'durationSeconds' : 'reps'
+  const value = set[field] ?? null
+
+  // Local state for the number — decoupled from parent while focused
+  const [text, setText] = useState(value != null ? String(value) : '')
   const [showRoundsPicker, setShowRoundsPicker] = useState(false)
-  const repsFocused = useRef(false)
-  const lastParentReps = useRef(set.reps)
+  const focused = useRef(false)
+  const lastParentValue = useRef(value)
 
-  if (!repsFocused.current && set.reps !== lastParentReps.current) {
-    lastParentReps.current = set.reps
-    setRepsStr(set.reps != null ? String(set.reps) : '')
+  if (!focused.current && value !== lastParentValue.current) {
+    lastParentValue.current = value
+    setText(value != null ? String(value) : '')
   }
 
-  function handleRepsChange(e) {
-    const raw = e.target.value.replace(/[^0-9]/g, '')
-    setRepsStr(raw)
+  function handleChange(e) {
+    setText(e.target.value.replace(/[^0-9]/g, ''))
   }
-  function handleRepsFocus() { repsFocused.current = true }
-  function handleRepsBlur() {
-    repsFocused.current = false
-    const val = repsStr.trim() === '' ? null : parseInt(repsStr, 10)
-    lastParentReps.current = val
-    if (val !== set.reps) onUpdate({ reps: val })
+  function handleFocus() { focused.current = true }
+  function handleBlur() {
+    focused.current = false
+    const val = text.trim() === '' ? null : parseInt(text, 10)
+    lastParentValue.current = val
+    if (val !== value) onUpdate({ [field]: val })
+  }
+
+  // Timing a hold: tap play, hold, tap stop — the seconds are filled in
+  const [holdStart, setHoldStart] = useState(() => runningHolds.get(set.id) ?? null)
+  const [, setBeat] = useState(0)
+  useEffect(() => {
+    if (!holdStart) return
+    const id = setInterval(() => setBeat(n => n + 1), 250)
+    return () => clearInterval(id)
+  }, [holdStart])
+  const holdSecs = holdStart ? Math.max(0, Math.round((Date.now() - holdStart) / 1000)) : 0
+  function toggleHold() {
+    if (holdStart) {
+      const secs = Math.max(0, Math.round((Date.now() - holdStart) / 1000))
+      runningHolds.delete(set.id)
+      setHoldStart(null)
+      if (secs > 0) {
+        lastParentValue.current = secs
+        setText(String(secs))
+        onUpdate({ durationSeconds: secs })
+      }
+    } else {
+      const now = Date.now()
+      runningHolds.set(set.id, now)
+      setHoldStart(now)
+    }
   }
 
   // Effective values (with exercise-level fallbacks)
@@ -48,45 +83,60 @@ export default function SetRow({
     const next = Math.max(1, Math.min(999, rounds + delta))
     if (next !== rounds) onUpdate({ rounds: next })
   }
-  function handleRoundsInput(e) {
-    const raw = e.target.value.replace(/[^0-9]/g, '')
-    if (raw === '') return
-    const n = Math.max(1, Math.min(999, parseInt(raw, 10)))
-    if (n !== rounds) onUpdate({ rounds: n })
-  }
 
-  const repsNum = repsStr.trim() === '' ? null : parseInt(repsStr, 10)
-  // Single-kettlebell reps render as "X/X" over a transparent input
-  const showPerSideOverlay = effectiveType === 'single' && !isVest && repsNum != null
+  const num = text.trim() === '' ? null : parseInt(text, 10)
+  // What's drawn over the (transparent) input: a running hold, a time, or per-side reps
+  const overlay = holdStart ? formatSeconds(holdSecs)
+    : timed ? (num != null ? formatSeconds(num) : null)
+    : (effectiveType === 'single' && !isVest && num != null) ? `${num}/${num}`
+    : null
   // Matched or beat the grey target from the saved workout
-  const beatGhost = ghostReps != null && repsNum != null && repsNum >= ghostReps
+  const beatGhost = ghostReps != null && num != null && num >= ghostReps
+  const placeholder = ghostReps != null
+    ? (timed ? formatSeconds(ghostReps) : String(ghostReps))
+    : (timed ? 'Secs' : 'Reps')
 
   return (
     <div className="flex items-center gap-1.5">
       {/* Set number */}
       <span className="text-xs text-gray-600 w-5 text-right flex-shrink-0">{setNumber}</span>
 
-      {/* Reps input + rounds badge inside */}
+      {/* Reps (or seconds) input + rounds badge inside */}
       <div className="flex-1 relative">
         <input
           type="text"
           inputMode="numeric"
           pattern="[0-9]*"
-          value={repsStr}
-          onChange={handleRepsChange}
-          onFocus={handleRepsFocus}
-          onBlur={handleRepsBlur}
-          placeholder={ghostReps != null ? String(ghostReps) : 'Reps'}
-          className={`w-full rounded-lg bg-gray-900 border border-gray-700
-                     pl-3 pr-10 py-2.5 text-center text-base min-h-[44px] placeholder-gray-600
+          value={holdStart ? '' : text}
+          readOnly={!!holdStart}
+          onChange={handleChange}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          placeholder={holdStart ? '' : placeholder}
+          className={`w-full rounded-lg bg-gray-900 border
+                     ${timed ? 'pl-10' : 'pl-3'} pr-10 py-2.5 text-center text-base min-h-[44px] placeholder-gray-600
                      focus:outline-none focus:border-green-500 transition-colors
-                     ${showPerSideOverlay ? 'text-transparent' : beatGhost ? 'text-green-400' : 'text-gray-100'}`}
+                     ${holdStart ? 'border-green-600' : 'border-gray-700'}
+                     ${overlay ? 'text-transparent' : beatGhost ? 'text-green-400' : 'text-gray-100'}`}
         />
-        {showPerSideOverlay && (
-          <span className={`absolute inset-y-0 left-3 right-10 flex items-center justify-center text-base pointer-events-none
-                            ${beatGhost ? 'text-green-400' : 'text-gray-100'}`}>
-            {repsNum}/{repsNum}
+        {overlay && (
+          <span className={`absolute inset-y-0 ${timed ? 'left-10' : 'left-3'} right-10 flex items-center justify-center text-base
+                            pointer-events-none tabular-nums
+                            ${holdStart || beatGhost ? 'text-green-400' : 'text-gray-100'}`}>
+            {overlay}
           </span>
+        )}
+        {/* Time a hold instead of typing it */}
+        {timed && (
+          <button
+            type="button"
+            onClick={toggleHold}
+            className={`absolute top-1/2 -translate-y-1/2 left-1 h-8 w-8 rounded-md flex items-center justify-center
+              ${holdStart ? 'bg-green-700 text-white' : 'bg-gray-800 text-gray-400 active:text-gray-200'}`}
+            aria-label={holdStart ? 'Stop timing' : 'Time this hold'}
+          >
+            {holdStart ? <Square size={12} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+          </button>
         )}
         {/* Rounds badge */}
         <button
@@ -119,11 +169,10 @@ export default function SetRow({
               >
                 <Minus size={14} />
               </button>
-              <input
-                type="text"
-                inputMode="numeric"
+              <NumberField
                 value={rounds}
-                onChange={handleRoundsInput}
+                min={1}
+                onCommit={n => onUpdate({ rounds: n })}
                 className="w-12 bg-gray-800 border border-gray-700 rounded-md
                            px-2 py-1 text-center text-sm text-gray-100
                            focus:outline-none focus:border-green-500"

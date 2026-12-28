@@ -1,6 +1,6 @@
 # Train Log
 
-**Train Log is a mobile-first workout tracking app** built for kettlebell, bodyweight, and weight-vest training. It's a Progressive Web App (PWA) — you add it to your iPhone home screen and it behaves like a native app, fully offline-capable, with your data syncing across devices.
+**Train Log is a mobile-first workout tracking app** built for kettlebell, bodyweight, and weight-vest training. It's a Progressive Web App (PWA) — you add it to your iPhone home screen and it behaves like a native app, with your data syncing across devices. It needs a connection to load and save; if the signal drops mid-workout, your edits are kept and retried until they're saved.
 
 It's designed around how people actually train: logging sets and reps as you go, tracking single vs. double kettlebell work, grouping exercises into repeating "complexes," greasing the groove throughout the day, and — most importantly — seeing whether you're actually progressing week over week and month over month.
 
@@ -21,35 +21,40 @@ It's designed around how people actually train: logging sets and reps as you go,
 - **Complexes** — group several exercises that repeat together as a unit (e.g. 10 pushups → 10 long cycle → 6 hindu squats → 10 pushups = 1 round), then count rounds of the whole block. "Add Complex" opens a searchable list of every complex you've done, so you can start from one instead of rebuilding it.
 - **Saved workouts** — save a day under a name and load it again later. Grey target reps (and a grey best time) come from your best session of that workout at the weight you're using, so a set at a weight you've never used there has no target. Sets turn green when you match them, and the session summary shows your gain or drop per exercise and weight. A saved workout can be edited directly (exercises, sets, order); if you submit a loaded workout with different exercises, you choose whether to update it, save a new one, or change nothing.
 - **Bodyweight defaults** — pullups, pushups and crunches start as bodyweight automatically.
-- **Copy a previous workout** to today with one tap — exercises, complexes, weights, and structure all reproduced.
-- **Workout notes & duration** — free-text notes (auto-saved as you type) and optional session duration. Skip the duration on greasing-the-groove days and it won't skew your averages.
+- **Copy a previous workout** to today with one tap — the same exercises and complexes in the same order, with as many empty sets as you did, at the weights you used.
+- **Workout notes & duration** — free-text notes and an optional session duration, both auto-saved as you type. Skip the duration on greasing-the-groove days and it won't skew your averages.
+- **Session stopwatch** — start it when you begin; it keeps counting through tab switches and a locked screen, and fills in the duration when you stop it or submit.
+- **Timed exercises** — planks, hangs and carries are logged in seconds instead of reps (switch any exercise with the Reps / Time toggle). Each set can be timed with its own start/stop button.
 - **Difficulty rating** — rate each workout Easy, Moderate, Hard or Brutal at the end. The rating colours the heatmap, the week dots and the feed.
 - **Reorderable** — drag exercises and complexes by their six-dot handle to match your session order.
 - **Auxiliary exercises** — extras go below an "Auxiliary" line (add them there or drag across it). They count like any other exercise, and can be saved with a workout or left out.
 - **Running totals** — each exercise shows the reps done so far at the current weight.
+- **Last time** — under each exercise's personal best, the sets you did the last time you trained it.
+- **Nothing lost on a bad connection** — edits appear instantly and save in the background. Failed saves stay queued on every screen and retry on their own; deleting a day or an exercise with logged sets asks first.
 
 ### Timer
-- **Interval timer** with configurable work / rest / rounds, a 5-second countdown before you start, and spoken "Work" / "Rest" cues.
+- **Interval timer** with configurable work / rest / rounds, a 5-second countdown before you start, and spoken "Work" / "Rest" cues. It runs on the clock and keeps the screen awake, so it stays right even if the phone was locked for a moment.
 - **EMOM mode** — every-minute-on-the-minute style: work-only rounds with an audio + visual cue at each round boundary.
 - **Adjust mid-session** — change work or rest length while the timer is running and it applies to the current phase.
 - **Floating timer bar** — keeps the running timer visible while you navigate the rest of the app.
 
 ### Analytics
 - **Volume tracking (Day / Week / Month)** — total reps and total *load* (reps × weight) per exercise and per weight bucket, so lifting heavier for fewer reps still reads as progress. Compared against your personal best for that period, with sparklines and a 12-period bar chart.
-- **Personal bests** — tracked per (exercise, weight type, weight) so 1×24 kg and 2×24 kg keep separate records. Shown inline while logging.
+- **Personal bests** — tracked per (exercise, weight type, weight) so 1×24 kg and 2×24 kg keep separate records. Shown inline while logging, as the numbers to beat (today's sets aren't counted in them).
 - **Exercise history** — full per-exercise breakdown of every session, weights, and PBs, plus a Complexes view to browse each complex's sessions and best result.
 - **Exercise catalog** — every exercise you've logged, searchable and sortable A–Z / Z–A / by volume, with inline rename (updates all history) and delete.
 - **Workout feed** — reverse-chronological log of every submitted session with infinite scroll.
 - **Workout suggestions** — a "Suggest" tab picks your next session from a pool you choose (your selection is remembered), prioritizing exercises you've done least in the last 30 days. Re-roll for a different combination.
 
 ### Dashboard
-- **Year heatmap** — GitHub-style grid, centred on the current week. Each workout is coloured by how hard it was, from pale yellow (Easy) through orange and red to dark red (Brutal); grey is rest.
+- **Year heatmap** — GitHub-style grid, centred on the current week, with arrows to look back at earlier years. Each workout is coloured by how hard it was, from pale yellow (Easy) through orange and red to dark red (Brutal); grey is rest.
 - **Goal tracking** — weekly target with week / month / year progress and an on-track indicator.
 - **This-week volume teaser** + duration and monthly-count charts.
+- **Export** — download everything you've logged as a CSV spreadsheet, one row per set.
 
 ### Platform
 - **Cross-device sync** via Supabase — log in on any phone and see all your data.
-- **PWA** — installable, offline-capable, full-screen on iOS.
+- **PWA** — installable and full-screen on iOS. New versions download in the background and are applied at launch, or behind an "Update" button if you're mid-session.
 - **Private by design** — every table is protected by row-level security, so your data is only ever visible to you.
 
 ---
@@ -111,9 +116,9 @@ Open your Netlify URL in Safari, tap **Share → Add to Home Screen**.
 
 ```
 src/
-  lib/         — Supabase client, DB queries (db.js), utilities, speech, chart setup
+  lib/         — Supabase client, DB queries (db.js), background save queue, utilities, speech, chart setup
   context/     — Auth state and interval-timer state (React context)
-  hooks/       — useInterval (timer)
+  hooks/       — useInterval (timer), useStopwatch, usePendingSaves
   components/  — UI grouped by feature (workout, progress, dashboard, calendar, layout, auth)
   pages/       — Dashboard, WorkoutDay, Timer, Library, Login
 supabase-schema.sql  — full database schema; run in the Supabase SQL editor
@@ -123,9 +128,9 @@ supabase-schema.sql  — full database schema; run in the Supabase SQL editor
 
 - `workout_days` — one row per calendar day (type, duration, notes, submitted flag, optional saved workout)
 - `workout_templates` — named saved workouts with their structure; their sessions are the days linked to them
-- `workout_exercises` — exercises within a day; may belong to a complex
+- `workout_exercises` — exercises within a day; may belong to a complex, be auxiliary, or be timed
 - `workout_complexes` — a group of exercises with a shared rounds multiplier
-- `exercise_sets` — individual sets (reps, per-set weight/type, rounds)
+- `exercise_sets` — individual sets (reps or seconds, per-set weight/type, rounds)
 - `user_settings` — per-user preferences (weekly goal)
 
 All tables enforce row-level security so each user can only read and write their own rows.

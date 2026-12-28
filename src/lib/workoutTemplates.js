@@ -29,18 +29,25 @@ export function normalizeTemplateSession(day) {
   const exercises = rawExercises
     .filter(ex => !ex.complex_id && ex.exercise_name)
     .sort(byOrder)
-    .map(ex => ({
-      name: ex.exercise_name,
-      displayOrder: ex.display_order ?? 0,
-      aux: !!ex.is_auxiliary,
-      sets: (ex.exercise_sets ?? [])
-        .filter(s => s.reps != null)
-        .sort(bySetNumber)
-        .map(s => {
-          const w = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
-          return { reps: s.reps, weightKg: w.kg ?? null, weightType: w.type, rounds: s.rounds ?? 1 }
-        }),
-    }))
+    .map(ex => {
+      // For a timed exercise (plank, carry) a set's `reps` here is its seconds, so
+      // targets, totals and comparisons work the same for both kinds
+      const timed = !!ex.is_timed
+      const amount = (s) => (timed ? s.duration_seconds : s.reps) ?? null
+      return {
+        name: ex.exercise_name,
+        displayOrder: ex.display_order ?? 0,
+        aux: !!ex.is_auxiliary,
+        timed,
+        sets: (ex.exercise_sets ?? [])
+          .filter(s => amount(s) != null)
+          .sort(bySetNumber)
+          .map(s => {
+            const w = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
+            return { reps: amount(s), weightKg: w.kg ?? null, weightType: w.type, rounds: s.rounds ?? 1 }
+          }),
+      }
+    })
     .filter(ex => ex.sets.length > 0)
 
   const complexes = (day.workout_complexes ?? [])
@@ -77,17 +84,17 @@ export function normalizeTemplateSession(day) {
 // Total reps per exercise AND weight ("pushups|bw", "long cycle|double|24"), so a
 // session at 24kg is never measured against one at 28kg.
 
-function addTotal(totals, name, weightType, weightKg, reps) {
+function addTotal(totals, name, weightType, weightKg, reps, timed = false) {
   if (!name || !reps) return
   const k = `${nameKey(name)}|${weightKey(weightType, weightKg)}`
-  if (!totals.has(k)) totals.set(k, { name, weightType, weightKg: weightKg ?? null, reps: 0 })
+  if (!totals.has(k)) totals.set(k, { name, weightType, weightKg: weightKg ?? null, reps: 0, timed })
   totals.get(k).reps += reps
 }
 
 export function exerciseTotalsForSession(session) {
   const totals = new Map()
   for (const ex of session.exercises) {
-    for (const s of ex.sets) addTotal(totals, ex.name, s.weightType, s.weightKg, (s.reps ?? 0) * (s.rounds ?? 1))
+    for (const s of ex.sets) addTotal(totals, ex.name, s.weightType, s.weightKg, (s.reps ?? 0) * (s.rounds ?? 1), ex.timed)
   }
   for (const cx of session.complexes) {
     for (const e of cx.exercises) addTotal(totals, e.name, e.weightType, e.weightKg, (e.reps ?? 0) * cx.rounds)
@@ -101,7 +108,8 @@ export function exerciseTotalsForState(exercises, complexes) {
   const add = (ex, mult) => {
     for (const s of ex.sets) {
       const w = effectiveSetWeight(ex.weightType, ex.weightKg, s.weightType, s.weightKg)
-      addTotal(totals, ex.exerciseName, w.type, w.kg, (s.reps ?? 0) * (s.rounds ?? 1) * mult)
+      const amount = (ex.isTimed ? s.durationSeconds : s.reps) ?? 0
+      addTotal(totals, ex.exerciseName, w.type, w.kg, amount * (s.rounds ?? 1) * mult, !!ex.isTimed)
     }
   }
   for (const ex of exercises ?? []) add(ex, 1)
@@ -205,7 +213,7 @@ export function fastestDuration(sessions) {
 
 // ── SAVED STRUCTURE ───────────────────────────────────────────────────────────
 // { v: 1, items: [
-//     { kind: 'exercise', name, sets, aux },
+//     { kind: 'exercise', name, sets, aux, timed? },   (timed: logged in seconds)
 //     { kind: 'complex', aux, exercises: [{ name, reps }] } ] }
 // Main items come first, auxiliary ones after. Weights are never stored: a loaded
 // workout takes them from the most recent session.
@@ -221,7 +229,12 @@ export function structureFromState(exercises, complexes, { includeAux = true } =
     if (aux && !includeAux) continue
     if (kind === 'exercise') {
       const name = item.exerciseName?.trim()
-      if (name) items.push({ kind: 'exercise', name, sets: Math.max(1, item.sets.length), aux })
+      if (name) {
+        items.push({
+          kind: 'exercise', name, sets: Math.max(1, item.sets.length), aux,
+          ...(item.isTimed ? { timed: true } : {}),
+        })
+      }
     } else {
       const exs = item.exercises
         .filter(e => e.exerciseName?.trim())
@@ -251,7 +264,10 @@ export function structureFromSessions(sessions) {
       const base = nameKey(src.name)
       const n = seen.get(base) ?? 0
       seen.set(base, n + 1)
-      return { kind, name: src.name, sets: (bestSets.get(`${base}#${n}`) ?? src.sets).length || 1, aux: src.aux }
+      return {
+        kind, name: src.name, sets: (bestSets.get(`${base}#${n}`) ?? src.sets).length || 1, aux: src.aux,
+        ...(src.timed ? { timed: true } : {}),
+      }
     })
   return { v: 1, items }
 }
@@ -263,7 +279,7 @@ export function sanitizeStructure(raw) {
   for (const it of raw.items) {
     if (it?.kind === 'exercise' && typeof it.name === 'string' && it.name.trim()) {
       const sets = Math.max(1, Math.min(50, parseInt(it.sets, 10) || 1))
-      items.push({ kind: 'exercise', name: it.name.trim(), sets, aux: !!it.aux })
+      items.push({ kind: 'exercise', name: it.name.trim(), sets, aux: !!it.aux, ...(it.timed ? { timed: true } : {}) })
     } else if (it?.kind === 'complex' && Array.isArray(it.exercises)) {
       const exs = it.exercises
         .filter(e => typeof e?.name === 'string' && e.name.trim())

@@ -1,6 +1,6 @@
-import { useParams, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft, Play, Timer as TimerIcon } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import {
   getDayFull,
@@ -22,8 +22,14 @@ import {
   updateWorkoutTemplate,
   unlinkDayTemplate,
   loadTemplateIntoDay,
+  isMissingColumn,
 } from '../lib/db'
-import { toDateStr, defaultsToBodyweight, dayDifficulty, orderedDayItems } from '../lib/utils'
+import {
+  toDateStr, defaultsToBodyweight, defaultsToTimed, dayDifficulty, orderedDayItems, newId,
+} from '../lib/utils'
+import { persist as queueSave, pendingCount, subscribePending } from '../lib/saveQueue'
+import { useStopwatch, StopwatchClock } from '../hooks/useStopwatch'
+import Modal from '../components/workout/Modal'
 import {
   buildGhosts, bestExerciseTotals, fastestDuration, nameKey,
   structureFromState, structureFromSessions, mainFingerprint, hasAux,
@@ -92,6 +98,7 @@ function normExercise(ex) {
     weightType:   ex.weight_type ?? 'single',
     displayOrder: ex.display_order ?? 0,
     isAux:        ex.is_auxiliary ?? false,
+    isTimed:      ex.is_timed ?? false,   // logged in seconds (plank, carry) instead of reps
     complexId:    ex.complex_id ?? null,
     sets: (ex.exercise_sets ?? [])
       .sort((a, b) => a.set_number - b.set_number)
@@ -99,6 +106,7 @@ function normExercise(ex) {
         id:         s.id,
         setNumber:  s.set_number,
         reps:       s.reps ?? null,
+        durationSeconds: s.duration_seconds ?? null,
         weightKg:   s.weight_kg ?? null,
         weightType: s.weight_type ?? null,
         rounds:     s.rounds ?? 1,
@@ -124,15 +132,16 @@ function normComplex(c) {
   }
 }
 
-export default function WorkoutDayPage() {
-  const { date: routeDate } = useParams()
+// One day's Log. The route gives each date its own instance (keyed by date), so `date`
+// never changes during its life.
+export default function WorkoutDayPage({ date, fromDashboard = false }) {
   const { user }            = useAuth()
   const navigate            = useNavigate()
-  const date                = routeDate ?? toDateStr(new Date())
 
   const [state, setState]           = useState(null)
   const [exerciseNames, setNames]   = useState([])
   const [loading, setLoading]       = useState(true)
+  const [loadError, setLoadError]   = useState(false)
   const [saving, setSaving]         = useState(false)
   // Saved-workout context for this day:
   // { id, name, sessions, structure, ghosts, bestTotals, fastest } or null
@@ -141,8 +150,6 @@ export default function WorkoutDayPage() {
   // After a submit whose exercises differ from the saved workout: { structure } to offer
   const [templatePrompt, setTemplatePrompt] = useState(null)
   const dismissedPromptRef = useRef(null)   // fingerprint already answered "just this session"
-
-  const fromDashboard = !!routeDate
 
   // Naming an exercise the app has no muscles for opens the muscle picker.
   // "Later" is remembered for this visit so it doesn't ask again mid-workout.
@@ -162,12 +169,15 @@ export default function WorkoutDayPage() {
     try {
       const [day, names] = await Promise.all([
         getDayFull(user.id, date),
-        getExerciseNames(user.id),
+        // The name suggestions are a nicety: the day still opens without them
+        getExerciseNames(user.id).catch(err => { console.error('Exercise names:', err); return null }),
       ])
-      setNames(names)
+      if (names) setNames(names)
       setState(day ? normDay(day) : emptyDay(date))
+      setLoadError(false)
     } catch (err) {
       console.error('WorkoutDay load error:', err)
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
@@ -229,37 +239,21 @@ export default function WorkoutDayPage() {
     return day.id
   }, [user])
 
-  // ── SAVE FAILURES ───────────────────────────────────────────────────────────
-  // Edits show on screen immediately and save in the background. If a save fails
-  // (e.g. no signal in the gym), it's kept here, a red banner says so, and it's retried
-  // when the connection comes back or on tap. Keyed per item so only the newest save of
-  // each item is retried, never an older value over a newer one.
-  const pendingRef = useRef(new Map())   // key -> save fn
-  const seqRef = useRef(new Map())       // key -> number of the newest attempt
-  const [pendingCount, setPendingCount] = useState(0)
+  // ── SAVING ──────────────────────────────────────────────────────────────────
+  // Edits show on screen immediately and save in the background through the shared
+  // queue (lib/saveQueue), which keeps and retries whatever fails, on every screen.
+  const persist = useCallback((key, save) => queueSave(key, save), [])
   const [actionError, setActionError] = useState(null)
 
-  const persist = useCallback(async (key, save) => {
-    const seq = (seqRef.current.get(key) ?? 0) + 1
-    seqRef.current.set(key, seq)
-    try {
-      await save()
-      if (seqRef.current.get(key) === seq) pendingRef.current.delete(key)
-    } catch (e) {
-      console.error(`Save failed (${key}):`, e)
-      // 23503 = the item it belongs to was deleted since, so there's nothing left to save
-      const gone = e?.code === '23503'
-      if (seqRef.current.get(key) === seq) {
-        if (gone) pendingRef.current.delete(key)
-        else pendingRef.current.set(key, save)
-      }
+  // Opened while older edits were still waiting to be saved? Then what was just loaded
+  // doesn't include them yet: load again once they're through.
+  const loadedWhilePending = useRef(pendingCount() > 0)
+  useEffect(() => subscribePending(count => {
+    if (count === 0 && loadedWhilePending.current) {
+      loadedWhilePending.current = false
+      loadDay()
     }
-    setPendingCount(pendingRef.current.size)
-  }, [])
-
-  const retryPending = useCallback(async () => {
-    for (const [key, save] of [...pendingRef.current]) await persist(key, save)
-  }, [persist])
+  }), [loadDay])
 
   // Actions that didn't happen at all (nothing changed on screen), so there's nothing to retry
   const reportFailure = useCallback((message, e) => {
@@ -267,10 +261,17 @@ export default function WorkoutDayPage() {
     setActionError(`${message}. Check your connection and try again.`)
   }, [])
 
-  useEffect(() => {
-    window.addEventListener('online', retryPending)
-    return () => window.removeEventListener('online', retryPending)
-  }, [retryPending])
+  // A slow connection invites a second tap: each "add" runs once at a time
+  const busyRef = useRef(new Set())
+  const once = useCallback(async (key, action) => {
+    if (busyRef.current.has(key)) return
+    busyRef.current.add(key)
+    try { await action() } finally { busyRef.current.delete(key) }
+  }, [])
+
+  // Ids deleted on this visit. A field that loses focus as its row disappears still
+  // reports its last value; saving that would bring the deleted row back.
+  const deletedRef = useRef(new Set())
 
   // ── HANDLERS ────────────────────────────────────────────────────────────────
 
@@ -280,7 +281,7 @@ export default function WorkoutDayPage() {
     const next = state.difficulty === value ? null : value
     setState(prev => ({ ...prev, difficulty: next }))
     setSaving(true)
-    await persist('difficulty', async () => {
+    await persist(`difficulty:${date}`, async () => {
       const day = await upsertDay(user.id, {
         date,
         day_type: 'workout',
@@ -292,51 +293,52 @@ export default function WorkoutDayPage() {
     setSaving(false)
   }, [user, date, state, persist])
 
-  // Duration: only local state — saved on submit
-  const handleDurationChange = useCallback((durationMinutes) => {
-    setState(prev => ({ ...prev, durationMinutes }))
-  }, [])
-
   // Keep latest state available to async closures (debounced save, visibilitychange)
   const stateRef = useRef(null)
   stateRef.current = state
 
-  // Persist current state's notes to DB (creates day row if missing)
-  const persistNotes = useCallback(async () => {
+  // Save the day's own fields (duration, notes), creating the day row if needed
+  const persistDayMeta = useCallback(async () => {
     const st = stateRef.current
     if (!user || !st) return
-    await persist('notes', async () => {
-      const dayId = st.dayId ?? await ensureDay(st)
-      await upsertDay(user.id, {
+    await persist(`day:${date}`, async () => {
+      const day = await upsertDay(user.id, {
         date: st.date,
         day_type: st.dayType,
         duration_minutes: st.durationMinutes,
         notes: st.notes || null,
       })
-      if (!st.dayId) {
-        setState(prev => prev ? { ...prev, dayId } : prev)
-      }
+      if (!st.dayId) setState(prev => (prev && !prev.dayId ? { ...prev, dayId: day.id } : prev))
     })
-  }, [user, ensureDay, persist])
+  }, [user, date, persist])
 
-  // Notes: optimistic local update + debounced DB save (~800ms idle)
-  const notesTimerRef = useRef(null)
+  // Duration and notes: shown at once, saved after ~800ms without typing
+  const metaTimerRef = useRef(null)
+  const scheduleDayMetaSave = useCallback(() => {
+    if (metaTimerRef.current) clearTimeout(metaTimerRef.current)
+    metaTimerRef.current = setTimeout(() => {
+      metaTimerRef.current = null
+      persistDayMeta()
+    }, 800)
+  }, [persistDayMeta])
+
+  const handleDurationChange = useCallback((durationMinutes) => {
+    setState(prev => ({ ...prev, durationMinutes }))
+    scheduleDayMetaSave()
+  }, [scheduleDayMetaSave])
+
   const handleNotesChange = useCallback((notes) => {
     setState(prev => ({ ...prev, notes }))
-    if (notesTimerRef.current) clearTimeout(notesTimerRef.current)
-    notesTimerRef.current = setTimeout(() => {
-      notesTimerRef.current = null
-      persistNotes()
-    }, 800)
-  }, [persistNotes])
+    scheduleDayMetaSave()
+  }, [scheduleDayMetaSave])
 
-  // Flush pending notes-save when tab is backgrounded or page unmounts
+  // Flush a waiting save when the app is backgrounded or the page is left
   useEffect(() => {
     const flush = () => {
-      if (notesTimerRef.current) {
-        clearTimeout(notesTimerRef.current)
-        notesTimerRef.current = null
-        persistNotes()
+      if (metaTimerRef.current) {
+        clearTimeout(metaTimerRef.current)
+        metaTimerRef.current = null
+        persistDayMeta()
       }
     }
     document.addEventListener('visibilitychange', flush)
@@ -344,7 +346,19 @@ export default function WorkoutDayPage() {
       document.removeEventListener('visibilitychange', flush)
       flush()
     }
-  }, [persistNotes])
+  }, [persistDayMeta])
+
+  // ── STOPWATCH ───────────────────────────────────────────────────────────────
+  // Times the session and fills in the duration when stopped (Submit stops it too)
+  const stopwatch = useStopwatch(date)
+  const stopwatchRef = useRef(stopwatch)
+  stopwatchRef.current = stopwatch
+  const [showStopwatch, setShowStopwatch] = useState(false)
+  const stopStopwatch = useCallback(() => {
+    const minutes = stopwatch.stop()
+    setShowStopwatch(false)
+    if (minutes != null) handleDurationChange(minutes)
+  }, [stopwatch.stop, handleDurationChange])
 
   // Shared: what displayOrder should a new top-level item (exercise or complex) get?
   const nextItemOrder = (st) => {
@@ -370,7 +384,7 @@ export default function WorkoutDayPage() {
 
     // Every position is written each time, so a retry after a failed save can't leave
     // an older order half-applied
-    await persist('order', () => saveItemOrder(
+    await persist(`order:${date}`, () => saveItemOrder(
       list.map((e, i) => ({ kind: e.kind, id: e.id, displayOrder: i, isAux: e.isAux })),
       withAux,
     ))
@@ -385,7 +399,7 @@ export default function WorkoutDayPage() {
   }, [handleReorderItems])
 
   // `aux` adds it below the Auxiliary line instead of to the main workout
-  const handleAddExercise = useCallback(async ({ aux = false } = {}) => {
+  const handleAddExercise = useCallback(({ aux = false } = {}) => once('add-exercise', async () => {
     try {
       setSaving(true)
       const currentState = state
@@ -421,22 +435,28 @@ export default function WorkoutDayPage() {
       getExerciseNames(user.id).then(setNames)
     } catch (e) { reportFailure("Couldn't add the exercise", e) }
     finally { setSaving(false) }
-  }, [user, state, ensureDay, reportFailure, keepMainAboveAux])
+  }), [user, state, ensureDay, reportFailure, keepMainAboveAux, once])
 
   const handleUpdateExercise = useCallback(async (exerciseId, patch) => {
+    if (deletedRef.current.has(exerciseId)) return
     const ex = state.exercises.find(e => e.id === exerciseId)
     if (!ex) return
 
-    // Naming it pullups/pushups/crunches switches the exercise and its
-    // untouched sets to bodyweight. Sets you've already set a weight on are left alone.
     let fullPatch = patch
     let bwSetIds = []
-    if ('exerciseName' in patch && defaultsToBodyweight(patch.exerciseName) && ex.weightType !== 'bodyweight') {
-      fullPatch = { ...patch, weightType: 'bodyweight', weightKg: null }
-      bwSetIds = ex.sets.filter(hasDefaultWeight).map(s => s.id)
+    if ('exerciseName' in patch) {
+      // Naming it pullups/pushups/crunches switches the exercise and its
+      // untouched sets to bodyweight. Sets you've already set a weight on are left alone.
+      if (defaultsToBodyweight(patch.exerciseName) && ex.weightType !== 'bodyweight') {
+        fullPatch = { ...fullPatch, weightType: 'bodyweight', weightKg: null }
+        bwSetIds = ex.sets.filter(hasDefaultWeight).map(s => s.id)
+      }
+      // Naming it a plank, hang or carry switches it to seconds, unless reps are logged
+      if (defaultsToTimed(patch.exerciseName) && !ex.isTimed && !ex.sets.some(s => s.reps != null)) {
+        fullPatch = { ...fullPatch, isTimed: true }
+      }
+      askMuscles(patch.exerciseName)
     }
-
-    if ('exerciseName' in patch) askMuscles(patch.exerciseName)
 
     // Optimistic update
     setState(prev => ({
@@ -454,18 +474,32 @@ export default function WorkoutDayPage() {
       ),
     }))
 
-    const dbFields = ['exerciseName', 'weightKg', 'weightType']
+    const dbFields = ['exerciseName', 'weightKg', 'weightType', 'isTimed']
     if (!dbFields.some(f => f in fullPatch)) return
+    const timedChanged = 'isTimed' in fullPatch
 
     await persist(`exercise:${exerciseId}`, async () => {
       const merged = { ...ex, ...fullPatch }
-      await upsertExercise(user.id, state.dayId, {
+      const row = {
         id:            exerciseId,
         exercise_name: merged.exerciseName,
         weight_kg:     merged.weightKg,
         weight_type:   merged.weightType,
         display_order: merged.displayOrder,
-      })
+      }
+      try {
+        // The timed flag is only sent when it's what changed
+        await upsertExercise(user.id, state.dayId, timedChanged ? { ...row, is_timed: !!merged.isTimed } : row)
+      } catch (e) {
+        if (!timedChanged || !isMissingColumn(e)) throw e
+        // The database has no column for timed exercises yet: save the rest, switch back
+        await upsertExercise(user.id, state.dayId, row)
+        setState(prev => ({
+          ...prev,
+          exercises: prev.exercises.map(x => (x.id === exerciseId ? { ...x, isTimed: false } : x)),
+        }))
+        setActionError('Timed exercises need a one-time database update: run the last lines of supabase-schema.sql in Supabase.')
+      }
       await Promise.all(ex.sets
         .filter(s => bwSetIds.includes(s.id))
         .map(s => upsertSet(user.id, exerciseId, {
@@ -477,12 +511,13 @@ export default function WorkoutDayPage() {
           rounds:      s.rounds ?? 1,
         })))
       if ('exerciseName' in patch) {
-        getExerciseNames(user.id).then(setNames)
+        getExerciseNames(user.id).then(setNames).catch(console.error)
       }
     })
   }, [user, state, persist, askMuscles])
 
   const handleDeleteExercise = useCallback(async (exerciseId) => {
+    deletedRef.current.add(exerciseId)
     setState(prev => ({
       ...prev,
       exercises: prev.exercises.filter(ex => ex.id !== exerciseId),
@@ -495,7 +530,7 @@ export default function WorkoutDayPage() {
   // ── COMPLEX HANDLERS ─────────────────────────────────────────────────────────
 
   // Add a new complex to the day, optionally pre-filled from a complex you've done before
-  const handleAddComplex = useCallback(async (template = null) => {
+  const handleAddComplex = useCallback((template = null) => once('add-complex', async () => {
     try {
       setSaving(true)
       const currentState = state
@@ -519,7 +554,7 @@ export default function WorkoutDayPage() {
       keepMainAboveAux(currentState.exercises, [...currentState.complexes, newComplex])
     } catch (e) { reportFailure("Couldn't add the complex", e) }
     finally { setSaving(false) }
-  }, [user, state, ensureDay, reportFailure, keepMainAboveAux])
+  }), [user, state, ensureDay, reportFailure, keepMainAboveAux, once])
 
   // Update a complex (usually just the rounds count)
   const handleUpdateComplex = useCallback(async (complexId, patch) => {
@@ -552,7 +587,7 @@ export default function WorkoutDayPage() {
   }, [persist])
 
   // Add an exercise inside a specific complex — creates the exercise AND one implicit set
-  const handleAddExerciseToComplex = useCallback(async (complexId) => {
+  const handleAddExerciseToComplex = useCallback((complexId) => once(`add-to-complex:${complexId}`, async () => {
     try {
       setSaving(true)
       const cx = state.complexes.find(c => c.id === complexId)
@@ -581,13 +616,14 @@ export default function WorkoutDayPage() {
           c.id === complexId ? { ...c, exercises: [...c.exercises, nex] } : c
         ),
       }))
-      getExerciseNames(user.id).then(setNames)
+      getExerciseNames(user.id).then(setNames).catch(console.error)
     } catch (e) { reportFailure("Couldn't add the exercise", e) }
     finally { setSaving(false) }
-  }, [user, state, reportFailure])
+  }), [user, state, reportFailure, once])
 
   // Update an exercise inside a complex (name, weight, type, or its one set's reps/rounds)
   const handleUpdateComplexExercise = useCallback(async (complexId, exerciseId, patch) => {
+    if (deletedRef.current.has(exerciseId)) return
     const cx = state.complexes.find(c => c.id === complexId)
     const ex = cx?.exercises.find(e => e.id === exerciseId)
     if (!ex) return
@@ -654,29 +690,38 @@ export default function WorkoutDayPage() {
 
   // Update the single set inside a complex-exercise (reps or weight/type)
   const handleUpdateComplexSet = useCallback(async (complexId, exerciseId, patch) => {
+    if (deletedRef.current.has(exerciseId)) return
+    const cx = state.complexes.find(c => c.id === complexId)
+    const ex = cx?.exercises.find(e => e.id === exerciseId)
+    if (!ex) return
+    // Its one set can be gone (an empty one is removed on Submit): make it again
+    const set = ex.sets[0] ?? {
+      id: newId(),
+      setNumber: 1,
+      reps: null,
+      durationSeconds: null,
+      weightKg: ex.weightType === 'bodyweight' ? null : ex.weightKg,
+      weightType: ex.weightType,
+      rounds: 1,
+    }
+    const merged = { ...set, ...patch }
+
     setState(prev => ({
       ...prev,
       complexes: prev.complexes.map(c =>
         c.id === complexId
           ? {
               ...c,
-              exercises: c.exercises.map(ex =>
-                ex.id === exerciseId
-                  ? { ...ex, sets: ex.sets.map((s, i) => i === 0 ? { ...s, ...patch } : s) }
-                  : ex
+              exercises: c.exercises.map(e =>
+                e.id === exerciseId ? { ...e, sets: [merged, ...e.sets.slice(1)] } : e
               ),
             }
           : c
       ),
     }))
     await persist(`complex-set:${exerciseId}`, async () => {
-      const cx = state.complexes.find(c => c.id === complexId)
-      const ex = cx?.exercises.find(e => e.id === exerciseId)
-      const set = ex?.sets[0]
-      if (!set) return
-      const merged = { ...set, ...patch }
       await upsertSet(user.id, exerciseId, {
-        id:          set.id,
+        id:          merged.id,
         set_number:  merged.setNumber ?? 1,
         reps:        merged.reps,
         weight_kg:   merged.weightKg ?? null,
@@ -712,6 +757,7 @@ export default function WorkoutDayPage() {
   }, [user, state, reportFailure])
 
   const handleDeleteComplexExercise = useCallback(async (complexId, exerciseId) => {
+    deletedRef.current.add(exerciseId)
     setState(prev => ({
       ...prev,
       complexes: prev.complexes.map(c =>
@@ -725,51 +771,55 @@ export default function WorkoutDayPage() {
     })
   }, [persist])
 
+  // A new set shows at once (its id is made here) and is saved in the background
+  const lastAddSetRef = useRef({ id: null, at: 0 })
   const handleAddSet = useCallback(async (exerciseId) => {
-    try {
-      const ex = state.exercises.find(e => e.id === exerciseId)
-      if (!ex) return
-      const setNumber = ex.sets.length + 1
-      // New set inherits BOTH weight and type from the last set;
-      // falls back to the exercise's defaults if no sets exist yet.
-      // For first set on a non-BW exercise, default type is 'single'.
-      const lastSet = ex.sets[ex.sets.length - 1]
-      const defaultWeight = lastSet
-        ? (lastSet.weightKg ?? ex.weightKg)
-        : ex.weightKg
-      const isBW = ex.weightType === 'bodyweight'
-      const defaultType = isBW
+    const ex = state.exercises.find(e => e.id === exerciseId)
+    if (!ex) return
+    // A double-tap adds one set, not two
+    const now = Date.now()
+    if (lastAddSetRef.current.id === exerciseId && now - lastAddSetRef.current.at < 400) return
+    lastAddSetRef.current = { id: exerciseId, at: now }
+    // New set inherits BOTH weight and type from the last set;
+    // falls back to the exercise's defaults if no sets exist yet.
+    // For first set on a non-BW exercise, default type is 'single'.
+    const lastSet = ex.sets[ex.sets.length - 1]
+    const isBW = ex.weightType === 'bodyweight'
+    const newSet = {
+      id: newId(),
+      // One above the highest, so deleting a set in the middle never repeats a number
+      setNumber: ex.sets.reduce((max, s) => Math.max(max, s.setNumber ?? 0), 0) + 1,
+      reps: null,
+      durationSeconds: null,
+      weightKg: lastSet ? (lastSet.weightKg ?? ex.weightKg) : ex.weightKg,
+      weightType: isBW
         ? 'bodyweight'
         : lastSet
           ? (lastSet.weightType ?? ex.weightType ?? 'single')
-          : 'single'
+          : 'single',
       // Rounds always start at 1 for a fresh set — user tracks rounds live
-      const newSet = await upsertSet(user.id, exerciseId, {
-        set_number: setNumber,
-        reps: null,
-        weight_kg: defaultWeight,
-        weight_type: defaultType,
-        rounds: 1,
+      rounds: 1,
+    }
+    setState(prev => ({
+      ...prev,
+      exercises: prev.exercises.map(e =>
+        e.id === exerciseId ? { ...e, sets: [...e.sets, newSet] } : e
+      ),
+    }))
+    await persist(`set:${newSet.id}`, async () => {
+      await upsertSet(user.id, exerciseId, {
+        id:          newSet.id,
+        set_number:  newSet.setNumber,
+        reps:        null,
+        weight_kg:   newSet.weightKg ?? null,
+        weight_type: newSet.weightType,
+        rounds:      1,
       })
-      setState(prev => ({
-        ...prev,
-        exercises: prev.exercises.map(e =>
-          e.id === exerciseId
-            ? { ...e, sets: [...e.sets, {
-                id: newSet.id,
-                setNumber: newSet.set_number,
-                reps: null,
-                weightKg: newSet.weight_kg ?? defaultWeight,
-                weightType: newSet.weight_type ?? defaultType,
-                rounds: newSet.rounds ?? 1,
-              }] }
-            : e
-        ),
-      }))
-    } catch (e) { reportFailure("Couldn't add the set", e) }
-  }, [user, state, reportFailure])
+    })
+  }, [user, state, persist])
 
   const handleUpdateSet = useCallback(async (exerciseId, setId, patch) => {
+    if (deletedRef.current.has(setId) || deletedRef.current.has(exerciseId)) return
     // Optimistic
     setState(prev => ({
       ...prev,
@@ -790,6 +840,7 @@ export default function WorkoutDayPage() {
         id:          setId,
         set_number:  merged.setNumber,
         reps:        merged.reps,
+        duration_seconds: merged.durationSeconds ?? null,
         weight_kg:   merged.weightKg ?? null,
         weight_type: merged.weightType ?? null,
         rounds:      merged.rounds ?? 1,
@@ -798,6 +849,7 @@ export default function WorkoutDayPage() {
   }, [user, state, persist])
 
   const handleDeleteSet = useCallback(async (exerciseId, setId) => {
+    deletedRef.current.add(setId)
     setState(prev => ({
       ...prev,
       exercises: prev.exercises.map(ex =>
@@ -853,7 +905,7 @@ export default function WorkoutDayPage() {
   const handleUnlinkTemplate = useCallback(async () => {
     if (!state.dayId) return
     setState(prev => ({ ...prev, templateId: null }))
-    await persist('template-link', async () => {
+    await persist(`template-link:${date}`, async () => {
       await unlinkDayTemplate(state.dayId)
     })
   }, [state, persist])
@@ -866,10 +918,14 @@ export default function WorkoutDayPage() {
       // Taken before empty sets are dropped, so a loaded exercise you skipped today
       // still counts as part of the workout (with the sets it was loaded with)
       const dayStructure = structureFromState(state.exercises, state.complexes)
+      // A running stopwatch ends here and becomes the duration
+      const durationMinutes = (stopwatchRef.current.running ? stopwatchRef.current.stop() : null) ?? state.durationMinutes
+      // This writes duration and notes too, so a waiting save of them isn't needed
+      if (metaTimerRef.current) { clearTimeout(metaTimerRef.current); metaTimerRef.current = null }
       const day = await upsertDay(user.id, {
         date,
         day_type: state.dayType,
-        duration_minutes: state.durationMinutes,
+        duration_minutes: durationMinutes,
         notes: state.notes || null,
         submitted: true,
       })
@@ -882,15 +938,16 @@ export default function WorkoutDayPage() {
         ...prev,
         dayId: day.id,
         submitted: true,
+        durationMinutes,
         exercises: prev.exercises.map(ex => ({
           ...ex,
-          sets: ex.sets.filter(s => s.reps != null),
+          sets: ex.sets.filter(s => s.reps != null || s.durationSeconds != null),
         })),
         complexes: prev.complexes.map(c => ({
           ...c,
           exercises: c.exercises.map(ex => ({
             ...ex,
-            sets: ex.sets.filter(s => s.reps != null),
+            sets: ex.sets.filter(s => s.reps != null || s.durationSeconds != null),
           })),
         })),
       }))
@@ -922,7 +979,9 @@ export default function WorkoutDayPage() {
     if (!state.dayId) return
     try {
       setSaving(true)
+      if (metaTimerRef.current) { clearTimeout(metaTimerRef.current); metaTimerRef.current = null }
       await deleteDay(state.dayId)
+      stopwatchRef.current.discard()
       setState(emptyDay(date))
     } catch (e) { reportFailure("Couldn't delete the day", e) }
     finally { setSaving(false) }
@@ -944,7 +1003,48 @@ export default function WorkoutDayPage() {
     )
   }
 
-  if (!state) return null
+  // Nothing to show: the day couldn't be loaded
+  if (!state) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
+        <p className="text-sm text-gray-400">
+          {loadError ? "Couldn't load this day. Check your connection." : 'Nothing to show yet.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => { setLoading(true); loadDay() }}
+          className="px-5 py-2.5 rounded-xl bg-green-600 text-white text-sm font-semibold active:bg-green-500"
+        >
+          Try again
+        </button>
+      </div>
+    )
+  }
+
+  // Stopwatch chip in the top bar: start it on today's unsubmitted day, or see it run
+  const isToday = date === toDateStr(new Date())
+  const stopwatchChip = stopwatch.running ? (
+    <button
+      type="button"
+      onClick={() => setShowStopwatch(true)}
+      className="flex items-center gap-1.5 rounded-full px-3 py-1.5 bg-green-600 text-white
+                 text-xs font-semibold tabular-nums active:bg-green-500"
+      aria-label="Stopwatch running"
+    >
+      <TimerIcon size={12} />
+      <StopwatchClock startedAt={stopwatch.startedAt} />
+    </button>
+  ) : (isToday && !state.submitted) ? (
+    <button
+      type="button"
+      onClick={stopwatch.start}
+      className="flex items-center gap-1.5 rounded-full px-3 py-1.5 bg-gray-800 text-gray-400
+                 text-xs font-medium active:bg-gray-700"
+    >
+      <Play size={10} fill="currentColor" />
+      Stopwatch
+    </button>
+  ) : null
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -961,9 +1061,10 @@ export default function WorkoutDayPage() {
             <ChevronLeft size={18} />
             Dashboard
           </button>
-          {saving && (
-            <span className="ml-auto text-xs text-gray-600">Saving…</span>
-          )}
+          <span className="ml-auto flex items-center gap-2">
+            {saving && <span className="text-xs text-gray-600">Saving…</span>}
+            {stopwatchChip}
+          </span>
         </div>
       )}
 
@@ -974,40 +1075,61 @@ export default function WorkoutDayPage() {
           style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}
         >
           <p className="text-xs text-gray-500 uppercase tracking-wider">Today</p>
-          {saving && <span className="text-xs text-gray-600">Saving…</span>}
+          <span className="flex items-center gap-2">
+            {saving && <span className="text-xs text-gray-600">Saving…</span>}
+            {stopwatchChip}
+          </span>
         </div>
       )}
 
-      {(pendingCount > 0 || actionError) && (
-        <div className="flex-shrink-0 px-4 pt-2 space-y-2">
-          {pendingCount > 0 && (
-            <div className="rounded-xl bg-red-950 border border-red-900 px-3 py-2 flex items-center gap-2">
-              <span className="text-xs text-red-300 flex-1">
-                {pendingCount} change{pendingCount !== 1 ? 's' : ''} not saved. No connection?
-              </span>
-              <button
-                type="button"
-                onClick={retryPending}
-                className="text-xs font-semibold text-red-200 bg-red-900 rounded-lg px-3 py-1.5 active:bg-red-800"
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {actionError && (
-            <div className="rounded-xl bg-red-950 border border-red-900 px-3 py-2 flex items-center gap-2">
-              <span className="text-xs text-red-300 flex-1">{actionError}</span>
-              <button
-                type="button"
-                onClick={() => setActionError(null)}
-                className="text-xs text-red-400 px-2 py-1"
-                aria-label="Dismiss"
-              >
-                ✕
-              </button>
-            </div>
-          )}
+      {actionError && (
+        <div className="flex-shrink-0 px-4 pt-2">
+          <div className="rounded-xl bg-red-950 border border-red-900 px-3 py-2 flex items-center gap-2">
+            <span className="text-xs text-red-300 flex-1">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-xs text-red-400 px-2 py-1"
+              aria-label="Dismiss"
+            >
+              ✕
+            </button>
+          </div>
         </div>
+      )}
+
+      {showStopwatch && (
+        <Modal title="Session stopwatch" onClose={() => setShowStopwatch(false)}>
+          <div className="p-4 space-y-3">
+            <p className="text-5xl font-mono font-bold text-center text-gray-100 tabular-nums py-2">
+              <StopwatchClock startedAt={stopwatch.startedAt} />
+            </p>
+            <button
+              type="button"
+              onClick={stopStopwatch}
+              className="w-full py-3 rounded-xl bg-green-600 text-white text-sm font-semibold active:bg-green-500"
+            >
+              Stop and set the duration
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStopwatch(false)}
+              className="w-full py-3 rounded-xl bg-gray-800 text-gray-200 text-sm font-medium active:bg-gray-700"
+            >
+              Keep running
+            </button>
+            <button
+              type="button"
+              onClick={() => { stopwatch.discard(); setShowStopwatch(false) }}
+              className="w-full py-2 text-red-400 text-sm active:text-red-300"
+            >
+              Discard
+            </button>
+            <p className="text-[11px] text-gray-500 text-center">
+              Submitting the workout stops it and fills in the duration for you.
+            </p>
+          </div>
+        </Modal>
       )}
 
       {classifyName && (
@@ -1069,6 +1191,12 @@ export default function WorkoutDayPage() {
           onSubmit={handleSubmit}
           onDeleteDay={handleDeleteDay}
           onDateChange={handleDateChange}
+          stopwatch={{
+            startedAt: stopwatch.startedAt,
+            canStart: isToday && !state.submitted,
+            onStart: stopwatch.start,
+            onOpen: () => setShowStopwatch(true),
+          }}
         />
       </div>
     </div>

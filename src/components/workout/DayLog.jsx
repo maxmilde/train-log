@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Clock, Plus, Send, Trash2, CheckCircle, MessageSquare, Layers } from 'lucide-react'
+import { Clock, Plus, Send, Trash2, CheckCircle, MessageSquare, Layers, Play } from 'lucide-react'
+import { StopwatchClock } from '../../hooks/useStopwatch'
 import ExerciseRow from './ExerciseRow'
 import ComplexRow from './ComplexRow'
 import ComplexPicker from './ComplexPicker'
@@ -41,6 +42,7 @@ export default function DayLog({
   onDeleteDay,
   onDateChange,
   onReorderItems,
+  stopwatch,            // { startedAt, canStart, onStart, onOpen } for the session stopwatch
 }) {
   const { date, difficulty, durationMinutes, notes, exercises, complexes = [], submitted } = state
   const [showComplexPicker, setShowComplexPicker] = useState(false)
@@ -177,6 +179,8 @@ export default function DayLog({
                   <ExerciseRow
                     exercise={item}
                     exerciseNames={exerciseNames}
+                    dayId={state.dayId}
+                    date={date}
                     ghostByWeight={ghostById.get(id)}
                     dragHandle={showHandle ? handle : null}
                     onUpdate={patch => onUpdateExercise(item.id, patch)}
@@ -268,10 +272,31 @@ export default function DayLog({
 
       {/* Duration — at the bottom */}
       <div className="pt-2">
-        <label className="block text-xs text-gray-500 uppercase tracking-wider mb-1.5">
-          <Clock size={10} className="inline mr-1" />
-          Session duration
-        </label>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="block text-xs text-gray-500 uppercase tracking-wider">
+            <Clock size={10} className="inline mr-1" />
+            Session duration
+          </label>
+          {/* Time the session instead of typing it; Submit stops a running stopwatch */}
+          {stopwatch?.startedAt ? (
+            <button
+              type="button"
+              onClick={stopwatch.onOpen}
+              className="text-xs font-semibold text-green-400 tabular-nums active:text-green-300"
+            >
+              Stopwatch <StopwatchClock startedAt={stopwatch.startedAt} />
+            </button>
+          ) : stopwatch?.canStart ? (
+            <button
+              type="button"
+              onClick={stopwatch.onStart}
+              className="text-xs text-gray-400 flex items-center gap-1 active:text-gray-200"
+            >
+              <Play size={9} fill="currentColor" />
+              Start stopwatch
+            </button>
+          ) : null}
+        </div>
         <div className="flex items-center gap-2">
           <input
             type="number"
@@ -370,7 +395,9 @@ export default function DayLog({
         {state.dayId && (
           <button
             type="button"
-            onClick={onDeleteDay}
+            onClick={() => {
+              if (window.confirm(`Delete everything logged for ${dateLabel}? This can't be undone.`)) onDeleteDay()
+            }}
             className="w-full py-3 rounded-2xl border border-red-900/50
                        text-red-400 text-sm font-medium
                        flex items-center justify-center gap-2

@@ -5,6 +5,7 @@ import { getTemplateStructure, getExerciseNames, updateWorkoutTemplate } from '.
 import Modal from './Modal'
 import ComplexPicker from './ComplexPicker'
 import { SortableList, SortableItem } from './Sortable'
+import { cleanExerciseName, defaultsToTimed } from '../../lib/utils'
 
 const mainFirst = (items) => [...items.filter(i => !i.aux), ...items.filter(i => i.aux)]
 
@@ -39,7 +40,7 @@ export default function WorkoutTemplateEditor({ template, onClose, onSaved }) {
     setItems(list => mainFirst(list.map(i => (i.key === key ? { ...i, ...patch } : i))))
   const removeItem = (key) => setItems(list => list.filter(i => i.key !== key))
   const addExercise = () =>
-    setItems(list => mainFirst([...list, withKey({ kind: 'exercise', name: '', sets: 3, aux: false })]))
+    setItems(list => mainFirst([...list, withKey({ kind: 'exercise', name: '', sets: 3, aux: false, isNew: true })]))
   const addComplex = (picked) => {
     setShowComplexPicker(false)
     if (!picked) return
@@ -54,7 +55,12 @@ export default function WorkoutTemplateEditor({ template, onClose, onSaved }) {
 
   async function save() {
     const clean = items
-      .map(({ key, ...item }) => (item.kind === 'exercise' ? { ...item, name: item.name.trim() } : item))
+      .map(({ key, isNew, ...item }) => {
+        if (item.kind !== 'exercise') return item
+        const name = cleanExerciseName(item.name, exerciseNames)
+        // An exercise added here that's named like a plank or carry is logged in seconds
+        return { ...item, name, ...(isNew && defaultsToTimed(name) ? { timed: true } : {}) }
+      })
       .filter(item => item.kind === 'complex' || item.name)
     if (clean.length === 0) { setError('Add at least one exercise'); return }
     setBusy(true)

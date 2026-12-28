@@ -2,7 +2,9 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { getWorkoutFeed, copyWorkoutToDate } from '../../lib/db'
-import { toDateStr, weightLabelFor, effectiveSetWeight, isWorkoutDay, dayDifficulty, difficultyFor } from '../../lib/utils'
+import {
+  toDateStr, weightLabelFor, effectiveSetWeight, isWorkoutDay, dayDifficulty, difficultyFor, formatSeconds,
+} from '../../lib/utils'
 import { ChevronDown, ChevronUp, Copy } from 'lucide-react'
 
 const PAGE_SIZE = 20
@@ -17,12 +19,12 @@ export default function WorkoutFeed() {
   const [copyingId, setCopyingId] = useState(null)
   const loaderRef = useRef(null)
 
-  const handleCopy = useCallback(async (workout, e) => {
+  const handleCopy = useCallback(async (workout, count, e) => {
     e.stopPropagation()
     if (!user) return
     const today = toDateStr(new Date())
     const ok = window.confirm(
-      `Copy ${workout.workout_exercises?.length || 0} exercise${workout.workout_exercises?.length !== 1 ? 's' : ''} from ${workout.date} to today?`
+      `Copy this workout (${count} exercise${count !== 1 ? 's' : ''}) from ${workout.date} to today?`
     )
     if (!ok) return
     setCopyingId(workout.id)
@@ -89,19 +91,27 @@ export default function WorkoutFeed() {
   return (
     <div className="space-y-3">
       {workouts.map(w => {
+        // What a set counts: seconds for a timed exercise (plank, carry), reps otherwise
+        const amountOf = (ex, set) => (ex.is_timed ? set.duration_seconds : set.reps) ?? null
         // Hide orphan exercises (nothing logged) so they don't show as '0 reps' rows
         const allExercises = (w.workout_exercises ?? []).filter(ex =>
-          (ex.exercise_sets ?? []).some(s => s.reps != null)
+          (ex.exercise_sets ?? []).some(set => amountOf(ex, set) != null)
         )
-        // Split top-level exercises from complex-linked ones
-        const topLevelExercises = allExercises.filter(ex => !ex.complex_id)
+        // Top-level exercises and complexes in the order they were logged in:
+        // main ones first, then auxiliary
+        const exercises = allExercises.filter(ex => !ex.complex_id)
         const complexes = (w.workout_complexes ?? []).map(cx => ({
           ...cx,
           exercises: allExercises
             .filter(ex => ex.complex_id === cx.id)
             .sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0)),
         })).filter(cx => cx.exercises.length > 0)
-        const exercises = topLevelExercises  // keep var name for below
+        const items = [
+          ...exercises.map(row => ({ kind: 'exercise', row })),
+          ...complexes.map(row => ({ kind: 'complex', row })),
+        ].sort((a, b) =>
+          (a.row.is_auxiliary ? 1 : 0) - (b.row.is_auxiliary ? 1 : 0) ||
+          (a.row.display_order ?? 0) - (b.row.display_order ?? 0))
         const isOpen = expanded[w.id]
         const dateObj = new Date(w.date + 'T00:00:00')
         const dateLabel = dateObj.toLocaleDateString('en-GB', {
@@ -152,103 +162,16 @@ export default function WorkoutFeed() {
                 {w.notes && (
                   <p className="text-xs text-gray-400 italic">{w.notes}</p>
                 )}
-                {exercises.map((ex, i) => {
-                  const sets = (ex.exercise_sets ?? [])
-                    .slice()
-                    .filter(s => s.reps != null)  // skip empty sets
-                    .sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))
-                  // Total reps respects per-set rounds
-                  const totalReps = sets.reduce((a, s) => a + (s.reps ?? 0) * (s.rounds ?? 1), 0)
-                  // Effective per-set label: respects per-set weight_type + weight_kg overrides
-                  const effLabel = (s) => {
-                    const { type, kg } = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
-                    return weightLabelFor(type, kg)
-                  }
-                  // Weight badge leads the row and reappears only where the weight changes:
-                  // [2×24kg] 5 5 5 [2×28kg] 4 4 = 23 reps
-                  let prevLabel = null
-
-                  return (
-                    <div key={i}>
-                      <p className="text-sm text-gray-200 font-medium">
-                        {ex.exercise_name || 'Unnamed'}
-                      </p>
-                      <div className="flex gap-1.5 mt-1 flex-wrap">
-                        {sets.map((s, si) => {
-                          const lbl = effLabel(s)
-                          const showLabel = lbl !== prevLabel
-                          prevLabel = lbl
-                          const r = s.rounds ?? 1
-                          return (
-                            <span key={si} className="contents">
-                              {/* Weight change marker is its own badge, never inside the reps chip */}
-                              {showLabel && (
-                                <span className="text-[11px] text-blue-400 bg-blue-950/40 border border-blue-900/50 rounded-md px-1.5 py-0.5">
-                                  {lbl}
-                                </span>
-                              )}
-                              <span className="text-[11px] bg-gray-700 text-gray-300 rounded-md px-1.5 py-0.5">
-                                {s.reps ?? '—'}
-                                {r > 1 && <span className="text-gray-500">×{r}</span>}
-                              </span>
-                            </span>
-                          )
-                        })}
-                        <span className="text-[11px] text-gray-500 ml-1">
-                          = {totalReps} reps
-                        </span>
-                      </div>
-                    </div>
-                  )
-                })}
-                {/* Complex blocks */}
-                {complexes.map((cx, ci) => {
-                  const rounds = cx.rounds ?? 1
-                  return (
-                    <div key={`cx-${ci}`} className="border border-purple-900/40 rounded-lg p-2">
-                      <p className="text-[10px] text-purple-400 uppercase tracking-wider font-semibold mb-1.5">
-                        Complex × {rounds} round{rounds !== 1 ? 's' : ''}
-                      </p>
-                      <div className="space-y-2.5">
-                        {cx.exercises.map((ex, ei) => {
-                          const oneSet = (ex.exercise_sets ?? []).find(s => s.reps != null)
-                          if (!oneSet) return null
-                          const { type, kg } = effectiveSetWeight(ex.weight_type, ex.weight_kg, oneSet.weight_type, oneSet.weight_kg)
-                          const lbl = weightLabelFor(type, kg)
-                          const perRound = (oneSet.reps ?? 0) * (oneSet.rounds ?? 1)
-                          const total = perRound * rounds
-                          return (
-                            // Same shape as a standalone exercise: name on top, then
-                            // weight badge, reps chip and grey total.
-                            <div key={ei}>
-                              <p className="text-sm text-gray-200 font-medium">
-                                {ex.exercise_name || 'Unnamed'}
-                              </p>
-                              <div className="flex gap-1.5 mt-1 flex-wrap items-baseline">
-                                <span className="text-[11px] text-blue-400 bg-blue-950/40 border border-blue-900/50 rounded-md px-1.5 py-0.5">
-                                  {lbl}
-                                </span>
-                                <span className="text-[11px] bg-gray-700 text-gray-300 rounded-md px-1.5 py-0.5">
-                                  {oneSet.reps}
-                                  {rounds > 1 && <span className="text-gray-500">×{rounds}</span>}
-                                </span>
-                                <span className="text-[11px] text-gray-500 ml-1">
-                                  = {total} reps
-                                </span>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )
-                })}
+                {items.map(({ kind, row }, i) => (kind === 'exercise'
+                  ? <FeedExercise key={i} ex={row} amountOf={amountOf} />
+                  : <FeedComplex key={i} cx={row} />
+                ))}
                 {/* Copy to today */}
                 {isWorkout && (exercises.length > 0 || complexes.length > 0) && (
                   <div className="pt-2 border-t border-gray-700">
                     <button
                       type="button"
-                      onClick={(e) => handleCopy(w, e)}
+                      onClick={(e) => handleCopy(w, totalExercises, e)}
                       disabled={copyingId === w.id}
                       className="w-full py-2.5 rounded-xl bg-gray-700 active:bg-gray-600
                                  text-sm text-gray-200 font-medium
@@ -275,6 +198,99 @@ export default function WorkoutFeed() {
       {!hasMore && workouts.length > 0 && (
         <p className="text-center text-xs text-gray-700 py-4">That's all your workouts</p>
       )}
+    </div>
+  )
+}
+
+function FeedExercise({ ex, amountOf }) {
+  const timed = !!ex.is_timed
+  const sets = (ex.exercise_sets ?? [])
+    .slice()
+    .filter(s => amountOf(ex, s) != null)  // skip empty sets
+    .sort((a, b) => (a.set_number ?? 0) - (b.set_number ?? 0))
+  // Total respects per-set rounds
+  const total = sets.reduce((a, s) => a + amountOf(ex, s) * (s.rounds ?? 1), 0)
+  // Effective per-set label: respects per-set weight_type + weight_kg overrides
+  const effLabel = (s) => {
+    const { type, kg } = effectiveSetWeight(ex.weight_type, ex.weight_kg, s.weight_type, s.weight_kg)
+    return weightLabelFor(type, kg)
+  }
+  // Weight badge leads the row and reappears only where the weight changes:
+  // [2×24kg] 5 5 5 [2×28kg] 4 4 = 23 reps
+  let prevLabel = null
+
+  return (
+    <div>
+      <p className="text-sm text-gray-200 font-medium">
+        {ex.exercise_name || 'Unnamed'}
+      </p>
+      <div className="flex gap-1.5 mt-1 flex-wrap">
+        {sets.map((s, si) => {
+          const lbl = effLabel(s)
+          const showLabel = lbl !== prevLabel
+          prevLabel = lbl
+          const r = s.rounds ?? 1
+          return (
+            <span key={si} className="contents">
+              {/* Weight change marker is its own badge, never inside the reps chip */}
+              {showLabel && (
+                <span className="text-[11px] text-blue-400 bg-blue-950/40 border border-blue-900/50 rounded-md px-1.5 py-0.5">
+                  {lbl}
+                </span>
+              )}
+              <span className="text-[11px] bg-gray-700 text-gray-300 rounded-md px-1.5 py-0.5">
+                {timed ? formatSeconds(amountOf(ex, s)) : amountOf(ex, s)}
+                {r > 1 && <span className="text-gray-500">×{r}</span>}
+              </span>
+            </span>
+          )
+        })}
+        <span className="text-[11px] text-gray-500 ml-1">
+          = {timed ? formatSeconds(total) : `${total} reps`}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function FeedComplex({ cx }) {
+  const rounds = cx.rounds ?? 1
+  return (
+    <div className="border border-purple-900/40 rounded-lg p-2">
+      <p className="text-[10px] text-purple-400 uppercase tracking-wider font-semibold mb-1.5">
+        Complex × {rounds} round{rounds !== 1 ? 's' : ''}
+      </p>
+      <div className="space-y-2.5">
+        {cx.exercises.map((ex, ei) => {
+          const oneSet = (ex.exercise_sets ?? []).find(s => s.reps != null)
+          if (!oneSet) return null
+          const { type, kg } = effectiveSetWeight(ex.weight_type, ex.weight_kg, oneSet.weight_type, oneSet.weight_kg)
+          const lbl = weightLabelFor(type, kg)
+          const perRound = (oneSet.reps ?? 0) * (oneSet.rounds ?? 1)
+          const total = perRound * rounds
+          return (
+            // Same shape as a standalone exercise: name on top, then
+            // weight badge, reps chip and grey total.
+            <div key={ei}>
+              <p className="text-sm text-gray-200 font-medium">
+                {ex.exercise_name || 'Unnamed'}
+              </p>
+              <div className="flex gap-1.5 mt-1 flex-wrap items-baseline">
+                <span className="text-[11px] text-blue-400 bg-blue-950/40 border border-blue-900/50 rounded-md px-1.5 py-0.5">
+                  {lbl}
+                </span>
+                <span className="text-[11px] bg-gray-700 text-gray-300 rounded-md px-1.5 py-0.5">
+                  {oneSet.reps}
+                  {rounds > 1 && <span className="text-gray-500">×{rounds}</span>}
+                </span>
+                <span className="text-[11px] text-gray-500 ml-1">
+                  = {total} reps
+                </span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

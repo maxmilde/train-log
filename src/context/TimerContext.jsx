@@ -1,11 +1,16 @@
-import { createContext, useContext, useState, useCallback, useRef } from 'react'
+import { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react'
 import { useInterval } from '../hooks/useInterval'
 import { speak } from '../lib/speech'
+import { PHASE, MODE, advanceClock } from '../lib/timerPhases'
 
-const PHASE = { IDLE: 'idle', PRE: 'pre', WORK: 'work', REST: 'rest', DONE: 'done' }
-const MODE  = { INTERVALS: 'intervals', EMOM: 'emom' }
 const DEFAULTS = { workSecs: 40, restSecs: 20, rounds: 10, mode: MODE.INTERVALS }
 const PRE_SECS = 5
+const TICK_MS = 200
+// A cue is only played if its phase started this recently. After the phone was locked
+// for a while the timer jumps ahead silently instead of reading out everything it missed.
+const CUE_WINDOW_MS = 1500
+
+const IDLE_CLOCK = { phase: PHASE.IDLE, round: 1, endsAt: null, leftMs: null, running: false }
 
 const TimerContext = createContext(null)
 
@@ -13,13 +18,33 @@ export function useTimer() {
   return useContext(TimerContext)
 }
 
-// Brief synthesized "next round" cue for EMOM transitions
-function emomCue() {
+// iOS only plays sound that was started from a tap. The Start (and Resume) tap opens one
+// audio output and says a silent word, which lets the later cues play on their own.
+let audioCtx = null
+function unlockAudio() {
   if (typeof window === 'undefined') return
   try {
     const AC = window.AudioContext || window.webkitAudioContext
-    if (!AC) return
-    const ctx = new AC()
+    if (AC) {
+      audioCtx = audioCtx ?? new AC()
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+    }
+    if ('speechSynthesis' in window) {
+      const silent = new SpeechSynthesisUtterance(' ')
+      silent.volume = 0
+      window.speechSynthesis.speak(silent)
+    }
+  } catch (e) {
+    // no sound available: the timer still runs
+  }
+}
+
+// Brief synthesized "next round" cue for EMOM transitions
+function emomCue() {
+  const ctx = audioCtx
+  if (!ctx) return
+  try {
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {})
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     osc.connect(gain); gain.connect(ctx.destination)
@@ -30,129 +55,142 @@ function emomCue() {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18)
     osc.start()
     osc.stop(ctx.currentTime + 0.2)
-    setTimeout(() => ctx.close().catch(() => {}), 400)
   } catch (e) {
     // ignore — audio context not available
   }
 }
 
 export function TimerProvider({ children }) {
-  const [config, setConfig]             = useState(DEFAULTS)
-  const [phase, setPhase]               = useState(PHASE.IDLE)
-  const [remaining, setRemaining]       = useState(DEFAULTS.workSecs)
-  const [currentRound, setCurrentRound] = useState(1)
-  const [running, setRunning]           = useState(false)
-  const [pulse, setPulse]               = useState(0)  // bumps to flash on EMOM transition
+  const [config, setConfig] = useState(DEFAULTS)
+  // The timer runs on the clock, not on counted ticks: a running phase ends at `endsAt`
+  // (a time of day), a paused one has `leftMs` to go. So it stays right when the phone
+  // locks or the app is in the background, where ticks stop.
+  const [clock, setClock]   = useState(IDLE_CLOCK)
+  const [, setShownSecs]    = useState(0)   // re-renders once per displayed second
+  const [pulse, setPulse]   = useState(0)   // bumps to flash on EMOM transition
 
-  const phaseRef        = useRef(PHASE.IDLE)
-  const remainingRef    = useRef(DEFAULTS.workSecs)
-  const currentRoundRef = useRef(1)
-  const configRef       = useRef(DEFAULTS)
+  const clockRef  = useRef(clock)
+  const configRef = useRef(config)
+  clockRef.current  = clock
+  configRef.current = config
 
-  phaseRef.current        = phase
-  remainingRef.current    = remaining
-  currentRoundRef.current = currentRound
-  configRef.current       = config
-
-  useInterval(() => {
-    const r     = remainingRef.current
-    const ph    = phaseRef.current
-    const cfg   = configRef.current
-    const round = currentRoundRef.current
-
-    if (r > 1) { setRemaining(r - 1); return }
-
-    // Phase transitions when timer reaches 0
-    if (ph === PHASE.PRE) {
-      // 5-sec countdown done → start round 1 work
-      speak('Work')
-      setPhase(PHASE.WORK)
-      setRemaining(cfg.workSecs)
-    } else if (ph === PHASE.WORK) {
-      if (cfg.mode === MODE.EMOM) {
-        // EMOM: no rest — go straight to next round (or done)
-        const next = round + 1
-        if (next > cfg.rounds) {
-          setPhase(PHASE.DONE)
-          setRunning(false)
-          setRemaining(0)
-        } else {
-          emomCue()
-          setPulse(p => p + 1)
-          setCurrentRound(next)
-          setRemaining(cfg.workSecs)
-          // phase stays WORK
-        }
-      } else {
-        speak('Rest')
-        setPhase(PHASE.REST)
-        setRemaining(cfg.restSecs)
-      }
-    } else if (ph === PHASE.REST) {
-      const next = round + 1
-      if (next > cfg.rounds) {
-        setPhase(PHASE.DONE)
-        setRunning(false)
-        setRemaining(0)
-      } else {
-        speak('Work')
-        setCurrentRound(next)
-        setPhase(PHASE.WORK)
-        setRemaining(cfg.workSecs)
-      }
-    }
-  }, running ? 1000 : null)
-
-  const start = useCallback(() => {
-    // 5-sec silent pre-countdown before the first round
-    setPhase(PHASE.PRE)
-    setRemaining(PRE_SECS)
-    setCurrentRound(1)
-    setRunning(true)
+  const applyClock = useCallback((next) => {
+    clockRef.current = next
+    setClock(next)
   }, [])
 
-  const pauseResume = useCallback(() => setRunning(r => !r), [])
+  const tick = useCallback(() => {
+    let c = clockRef.current
+    if (!c.running) return
+    const now = Date.now()
+    if (now < c.endsAt) {
+      setShownSecs(Math.ceil((c.endsAt - now) / 1000))
+      return
+    }
+
+    // One phase ended, or several if the phone was locked: walk forward to where we are
+    const advanced = advanceClock(c, configRef.current, now)
+    const { cue, phaseMs } = advanced
+    c = advanced.clock
+    applyClock(c)
+
+    if (cue && c.running && now - (c.endsAt - phaseMs) < CUE_WINDOW_MS) {
+      if (cue === 'emom') {
+        emomCue()
+        setPulse(p => p + 1)
+      } else {
+        speak(cue === 'work' ? 'Work' : 'Rest')
+      }
+    }
+  }, [applyClock])
+
+  useInterval(tick, clock.running ? TICK_MS : null)
+
+  // While it runs: keep the screen on (a locked phone freezes the page and its sound),
+  // and catch up the moment the app comes back to the foreground.
+  useEffect(() => {
+    if (!clock.running) return
+    let lock = null
+    let stopped = false
+    const keepAwake = async () => {
+      if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return
+      if (lock && !lock.released) return
+      try {
+        const acquired = await navigator.wakeLock.request('screen')
+        if (stopped) acquired.release().catch(() => {})
+        else lock = acquired
+      } catch (e) {
+        // low battery or not supported: the timer still runs
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      keepAwake()
+      tick()
+    }
+    keepAwake()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stopped = true
+      document.removeEventListener('visibilitychange', onVisibility)
+      lock?.release().catch(() => {})
+    }
+  }, [clock.running, tick])
+
+  const start = useCallback(() => {
+    unlockAudio()
+    // 5-sec silent pre-countdown before the first round
+    applyClock({ phase: PHASE.PRE, round: 1, endsAt: Date.now() + PRE_SECS * 1000, leftMs: null, running: true })
+  }, [applyClock])
+
+  const pauseResume = useCallback(() => {
+    const c = clockRef.current
+    if (c.phase === PHASE.IDLE || c.phase === PHASE.DONE) return
+    if (c.running) {
+      applyClock({ ...c, running: false, leftMs: Math.max(0, c.endsAt - Date.now()), endsAt: null })
+    } else {
+      unlockAudio()
+      applyClock({ ...c, running: true, endsAt: Date.now() + (c.leftMs ?? 0), leftMs: null })
+    }
+  }, [applyClock])
 
   const reset = useCallback(() => {
     if (typeof window !== 'undefined') window.speechSynthesis?.cancel()
-    setRunning(false)
-    setPhase(PHASE.IDLE)
-    setRemaining(config.workSecs)
-    setCurrentRound(1)
-  }, [config])
+    applyClock(IDLE_CLOCK)
+  }, [applyClock])
 
   // Update config; if user changes work/rest time mid-session,
-  // also bump the CURRENT phase's remaining time by the delta so the change feels live.
+  // also move the CURRENT phase's end by the difference so the change feels live.
   const updateConfig = useCallback((field, value) => {
-    let v
-    if (field === 'mode') {
-      v = value === MODE.EMOM ? MODE.EMOM : MODE.INTERVALS
-    } else {
-      v = Math.max(1, Number(value) || 1)
-    }
-    setConfig(prev => {
-      const old = prev[field]
-      const next = { ...prev, [field]: v }
-      const ph = phaseRef.current
-      const delta = (typeof v === 'number' && typeof old === 'number') ? v - old : 0
-      if (delta !== 0) {
-        if (field === 'workSecs' && ph === PHASE.WORK) {
-          setRemaining(r => Math.max(1, r + delta))
-        } else if (field === 'restSecs' && ph === PHASE.REST) {
-          setRemaining(r => Math.max(1, r + delta))
-        } else if (field === 'workSecs' && ph === PHASE.IDLE) {
-          setRemaining(v)
-        }
-      }
-      return next
-    })
-  }, [])
+    const v = field === 'mode'
+      ? (value === MODE.EMOM ? MODE.EMOM : MODE.INTERVALS)
+      : Math.max(1, Number(value) || 1)
+    const old = configRef.current[field]
+    const next = { ...configRef.current, [field]: v }
+    configRef.current = next
+    setConfig(next)
 
+    const c = clockRef.current
+    const deltaMs = (typeof v === 'number' && typeof old === 'number') ? (v - old) * 1000 : 0
+    const livePhase = (field === 'workSecs' && c.phase === PHASE.WORK) ||
+                      (field === 'restSecs' && c.phase === PHASE.REST)
+    if (deltaMs === 0 || !livePhase) return
+    // Never less than a second left, so shortening a phase can't skip it outright
+    if (c.running) applyClock({ ...c, endsAt: Math.max(Date.now() + 1000, c.endsAt + deltaMs) })
+    else applyClock({ ...c, leftMs: Math.max(1000, (c.leftMs ?? 0) + deltaMs) })
+  }, [applyClock])
+
+  const { phase, running } = clock
+  const remaining =
+    phase === PHASE.IDLE ? config.workSecs
+    : phase === PHASE.DONE ? 0
+    : running ? Math.max(0, Math.ceil((clock.endsAt - Date.now()) / 1000))
+    : Math.ceil((clock.leftMs ?? 0) / 1000)
   const isActive = phase === PHASE.WORK || phase === PHASE.REST || phase === PHASE.PRE
 
   return (
     <TimerContext.Provider value={{
-      config, phase, remaining, currentRound, running, isActive, pulse,
+      config, phase, remaining, currentRound: clock.round, running, isActive, pulse,
       start, pauseResume, reset, updateConfig,
       PHASE, MODE,
     }}>

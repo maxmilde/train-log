@@ -239,3 +239,8 @@ ALTER TABLE workout_complexes ADD COLUMN IF NOT EXISTS is_auxiliary boolean NOT 
 ALTER TABLE workout_templates ADD COLUMN IF NOT EXISTS structure jsonb;
 -- Exercise names left out of the Suggest pool (JSON array of names)
 ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS suggest_excluded jsonb;
+
+-- ── Timed exercises ──────────────────────────────────────────────────────────
+-- Planks, hangs and carries are logged in seconds (exercise_sets.duration_seconds)
+-- instead of reps
+ALTER TABLE workout_exercises ADD COLUMN IF NOT EXISTS is_timed boolean NOT NULL DEFAULT false;

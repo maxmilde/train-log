@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { weightLabelFor, repsAreParSide, effectiveSetWeight } from '../../lib/utils'
+import { weightLabelFor, repsAreParSide, effectiveSetWeight, formatSeconds } from '../../lib/utils'
 
 export default function ExerciseHistory({ names, selected, onSelect, history }) {
   function weightLabel(entry) {
@@ -7,8 +7,10 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
     return weightLabelFor(entry.weight_type, entry.weight_kg)
   }
 
-  function repsLabel(reps, weightType) {
+  // Timed exercises (planks, carries) hold seconds where others hold reps
+  function repsLabel(reps, weightType, timed = false) {
     if (reps == null) return '—'
+    if (timed) return formatSeconds(reps)
     return repsAreParSide(weightType) ? `${reps}/${reps}` : `${reps}`
   }
 
@@ -25,9 +27,9 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
       const setsByBucket = new Map()
       entry.sets.forEach(s => {
         const { type, kg } = effectiveSetWeight(entry.weight_type, entry.weight_kg, s.weight_type, s.weight_kg)
-        const key = `${type}|${kg ?? 'bw'}`
+        const key = `${type}|${kg ?? 'bw'}|${!!entry.timed}`
         if (!setsByBucket.has(key)) {
-          setsByBucket.set(key, { sets: [], weight_kg: kg, weight_type: type })
+          setsByBucket.set(key, { sets: [], weight_kg: kg, weight_type: type, timed: !!entry.timed })
         }
         setsByBucket.get(key).sets.push(s)
       })
@@ -41,6 +43,7 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
         const existing = pbBuckets.get(key) ?? {
           weight_kg: group.weight_kg,
           weight_type: group.weight_type,
+          timed: group.timed,
           maxTotal: 0, totalDate: null,
           maxSet: 0, setDate: null,
         }
@@ -82,13 +85,13 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
               <p className="text-blue-300 text-xs font-semibold">{weightLabel(pb)}</p>
               <div className="flex justify-between items-baseline">
                 <p className="text-blue-200 text-sm">
-                  Max volume: <span className="font-bold">{repsLabel(pb.maxTotal, pb.weight_type)} reps</span>
+                  {pb.timed ? 'Most time' : 'Max volume'}: <span className="font-bold">{repsLabel(pb.maxTotal, pb.weight_type, pb.timed)}{pb.timed ? '' : ' reps'}</span>
                 </p>
                 <p className="text-blue-700 text-[10px]">{pb.totalDate}</p>
               </div>
               <div className="flex justify-between items-baseline">
                 <p className="text-blue-200 text-sm">
-                  Best set: <span className="font-bold">{repsLabel(pb.maxSet, pb.weight_type)}</span>
+                  {pb.timed ? 'Longest' : 'Best set'}: <span className="font-bold">{repsLabel(pb.maxSet, pb.weight_type, pb.timed)}</span>
                 </p>
                 <p className="text-blue-700 text-[10px]">{pb.setDate}</p>
               </div>
@@ -106,7 +109,9 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
               <div className="flex items-start justify-between">
                 <div>
                   <p className="text-sm text-gray-100 font-medium">
-                    {entry.sets.length} sets · {totalReps(entry.sets)} total reps
+                    {entry.sets.length} set{entry.sets.length !== 1 ? 's' : ''} · {entry.timed
+                      ? `${formatSeconds(totalReps(entry.sets))} total`
+                      : `${totalReps(entry.sets)} total reps`}
                   </p>
                   <p className="text-xs text-gray-500 mt-0.5">{weightLabel(entry)}</p>
                 </div>
@@ -121,7 +126,7 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
                 }
                 const effReps = (s) => {
                   const t = s.effective_weight_type ?? entry.weight_type
-                  return repsLabel(s.reps, t)
+                  return repsLabel(s.reps, t, entry.timed)
                 }
                 let prev = null
                 return (
@@ -134,7 +139,7 @@ export default function ExerciseHistory({ names, selected, onSelect, history }) 
                       return (
                         <span key={si} className="text-xs bg-gray-700 text-gray-300 rounded-md px-2 py-1">
                           {show && <span className="text-blue-400 mr-1">@{lbl}</span>}
-                          {effReps(s)} reps
+                          {effReps(s)}{entry.timed ? '' : ' reps'}
                           {r > 1 && <span className="text-green-400 ml-1">×{r}</span>}
                         </span>
                       )

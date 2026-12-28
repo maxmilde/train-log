@@ -16,6 +16,34 @@ export function toDateStr(date) {
   return format(date, 'yyyy-MM-dd')
 }
 
+// A 'yyyy-MM-dd' string is a calendar day, not a moment: read it as local midnight.
+// (new Date('2026-03-01') would be UTC midnight, which is the day before in the Americas.)
+export function toLocalDate(value) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [y, m, d] = value.split('-').map(Number)
+    return new Date(y, m - 1, d)
+  }
+  return new Date(value)
+}
+
+// Ids are made on the phone, so a new set can show at once and be saved in the background
+export function newId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
+
+// Tidy a typed exercise name: no stray spaces, and the spelling you already use if the
+// name only differs by capitals ("long cycle " -> "Long Cycle").
+export function cleanExerciseName(name, known = []) {
+  const cleaned = (name ?? '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return ''
+  const lower = cleaned.toLowerCase()
+  return known.find(k => k.toLowerCase() === lower) ?? cleaned
+}
+
 // The weight vest is its own weight_type ('vest'), distinct from kettlebell/dumbbell
 // work. Reps are plain totals (never per-side "X/X") and there is no 1×/2× option.
 // Load counts as reps × VEST_WEIGHT_KG × 1.
@@ -54,8 +82,10 @@ export function dayDifficulty(day) {
 const BW_DEFAULT_EXERCISES = new Set(['pullup', 'pushup', 'crunch'])
 const exerciseKey = (exerciseName) =>
   (exerciseName ?? '').toLowerCase().replace(/[^a-z]/g, '').replace(/e?s$/, '')
+// Holds done with your own body: "Side plank", "Dead hang", "L-sit", "Wall sit"
+const BW_HOLDS = /\b(planks?|wall sit|l[- ]sit)\b|\bhangs?\s*$/i
 export function defaultsToBodyweight(exerciseName) {
-  return BW_DEFAULT_EXERCISES.has(exerciseKey(exerciseName))
+  return BW_DEFAULT_EXERCISES.has(exerciseKey(exerciseName)) || BW_HOLDS.test(exerciseName ?? '')
 }
 
 // Exercises whose weight never counts toward total load (their reps still count in
@@ -63,6 +93,34 @@ export function defaultsToBodyweight(exerciseName) {
 const EXCLUDED_FROM_LOAD = new Set(['crunch'])
 export function excludedFromLoad(exerciseName) {
   return EXCLUDED_FROM_LOAD.has(exerciseKey(exerciseName))
+}
+
+// ── TIMED EXERCISES ────────────────────────────────────────────────────────────
+// Planks, hangs and carries are logged in seconds instead of reps. Naming an exercise
+// one of these switches it to time; any exercise can be switched by hand.
+// ("hang" only at the end of the name: a dead hang is timed, a hang clean is not)
+const TIMED_WORDS = /\b(planks?|holds?|carry|carries|wall sit|l[- ]sit)\b|\bhangs?\s*$/i
+export function defaultsToTimed(exerciseName) {
+  return TIMED_WORDS.test(exerciseName ?? '')
+}
+
+// What a set counts: seconds for a timed exercise, reps otherwise
+export function setAmount(isTimed, set) {
+  return isTimed ? (set.durationSeconds ?? null) : (set.reps ?? null)
+}
+
+// 45 -> "45s", 90 -> "1:30"
+export function formatSeconds(total) {
+  if (total == null) return ''
+  const s = Math.max(0, Math.round(total))
+  if (s < 60) return `${s}s`
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+// An amount of work for display: time, per-side reps ("12/12") or plain reps
+export function formatAmount(amount, { timed = false, weightType = null, weightKg = null } = {}) {
+  if (timed) return formatSeconds(amount)
+  return repsAreParSide(weightType) && weightKg != null ? `${amount}/${amount}` : `${amount}`
 }
 
 // A set's real weight: its own override, else the exercise's default. A set is
@@ -189,7 +247,7 @@ export function calcGoalStats(days, weeklyGoal, now = new Date()) {
   // ON TRACK? — proportional to how far we are through the year
   const dayOfYear = Math.floor((now - yearStart) / 86400000) + 1
   const expected  = Math.round((dayOfYear / yearAllDays.length) * yearGoal)
-  const track     = yearDone >= expected ? 'ahead' : yearDone < expected ? 'behind' : 'on-track'
+  const track     = yearDone > expected ? 'ahead' : yearDone < expected ? 'behind' : 'on-track'
 
   return {
     week:  { done: weekDone, goal: weeklyGoal, labels: weekLabels },
@@ -207,7 +265,7 @@ export function pct(done, goal) {
 // Week starts Monday. Used by Volume analytics.
 
 export function getPeriodStart(granularity, refDate) {
-  const d = new Date(refDate)
+  const d = toLocalDate(refDate)
   if (granularity === 'day') {
     d.setHours(0, 0, 0, 0)
     return d
@@ -219,7 +277,7 @@ export function getPeriodStart(granularity, refDate) {
 }
 
 export function getPeriodEnd(granularity, refDate) {
-  const d = new Date(refDate)
+  const d = toLocalDate(refDate)
   if (granularity === 'day') {
     d.setHours(23, 59, 59, 999)
     return d
@@ -232,7 +290,7 @@ export function getPeriodEnd(granularity, refDate) {
 
 // Stable key per period for grouping. Same date in same period returns same key.
 export function getPeriodKey(granularity, date) {
-  const d = new Date(date)
+  const d = toLocalDate(date)
   if (granularity === 'day') return toDateStr(d)
   if (granularity === 'week') return toDateStr(startOfWeek(d, { weekStartsOn: 1 }))
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`

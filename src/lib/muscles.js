@@ -242,7 +242,12 @@ export function exerciseSetsForDay(exercises, complexes, { planned = false } = {
   const out = new Map()
   for (const ex of exercises ?? []) {
     for (const set of ex.sets) {
-      if (planned || set.reps) addSets(out, ex.exerciseName, set.reps, set.rounds ?? 1)
+      if (ex.isTimed) {
+        // A hold has no reps: each one is a set
+        if (planned || set.durationSeconds) addSets(out, ex.exerciseName, null, set.rounds ?? 1)
+      } else if (planned || set.reps) {
+        addSets(out, ex.exerciseName, set.reps, set.rounds ?? 1)
+      }
     }
   }
   for (const cx of complexes ?? []) {

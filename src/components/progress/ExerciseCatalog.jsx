@@ -5,6 +5,7 @@ import { Pencil, Trash2, Check, X, PersonStanding, Search } from 'lucide-react'
 import { useMuscles } from '../../context/MuscleContext'
 import { MUSCLE_GROUPS, LEVELS, LEVEL_LABEL } from '../../lib/muscles'
 import MuscleEditor from '../muscles/MuscleEditor'
+import { formatSeconds } from '../../lib/utils'
 
 const GROUP_LABEL = Object.fromEntries(MUSCLE_GROUPS.map(g => [g.id, g.label]))
 
@@ -239,6 +240,7 @@ export default function ExerciseCatalog() {
                   <p className="text-[11px] text-gray-500 mt-0.5">
                     {item.sessions} session{item.sessions !== 1 ? 's' : ''}
                     {item.totalReps > 0 ? ` · ${item.totalReps} total reps` : ''}
+                    {item.totalSeconds > 0 ? ` · ${formatSeconds(item.totalSeconds)} total time` : ''}
                     {item.lastDate ? ` · last ${item.lastDate}` : ''}
                   </p>
                   <div className="mt-1">

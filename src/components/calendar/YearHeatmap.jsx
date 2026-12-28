@@ -23,7 +23,9 @@ export default function YearHeatmap({ year, dayMap }) {
   useEffect(() => {
     const container = scrollRef.current
     const col = todayColRef.current
-    if (!container || !col) return
+    if (!container) return
+    // A year that today isn't in starts at January
+    if (!col) { container.scrollLeft = 0; return }
     const target = col.offsetLeft - (container.clientWidth / 2) + (col.offsetWidth / 2)
     container.scrollLeft = Math.max(0, target)
   }, [year])

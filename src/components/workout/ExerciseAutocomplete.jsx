@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { cleanExerciseName } from '../../lib/utils'
 
 export default function ExerciseAutocomplete({ value, options, onChange, className = '' }) {
   const [query, setQuery] = useState(value || '')
@@ -30,11 +31,23 @@ export default function ExerciseAutocomplete({ value, options, onChange, classNa
     setOpen(false)
   }
 
+  // Gone from the screen (its exercise was deleted, or the tab changed): a late blur
+  // must not write the name back
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
   function handleBlur() {
     // Delay to let onMouseDown on options fire first
     setTimeout(() => {
+      if (!mounted.current) return
       setOpen(false)
-      if (query !== value) onChange(query)
+      // Stray spaces go, and a name you already use keeps its existing spelling
+      const name = cleanExerciseName(query, options)
+      if (name !== query) setQuery(name)
+      if (name !== value) onChange(name)
     }, 150)
   }
 
