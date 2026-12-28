@@ -46,7 +46,6 @@ export async function getSettings(userId) {
   return data
 }
 
-// weekly_goal: 1–7 workouts a week, or null for no goal
 export async function upsertSettings(userId, { weekly_goal }) {
   const { data, error } = await supabase
     .from('user_settings')
@@ -65,19 +64,10 @@ export async function getSuggestExcluded(userId) {
 }
 
 export async function saveSuggestExcluded(userId, names) {
-  const { data, error } = await supabase
+  const { error } = await supabase
     .from('user_settings')
-    .update({ suggest_excluded: names })
-    .eq('user_id', userId)
-    .select('id')
+    .upsert({ user_id: userId, suggest_excluded: names }, { onConflict: 'user_id' })
   if (error) throw error
-  if (data?.length) return
-  // First setting ever saved: the row is made without a weekly goal (the column would
-  // otherwise default to 4, switching a goal on that nobody set)
-  const { error: insertError } = await supabase
-    .from('user_settings')
-    .upsert({ user_id: userId, suggest_excluded: names, weekly_goal: null }, { onConflict: 'user_id' })
-  if (insertError) throw insertError
 }
 
 // ── WORKOUT DAYS ────────────────────────────────────────────────────────────────

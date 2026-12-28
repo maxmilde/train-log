@@ -48,10 +48,10 @@ It's designed around how people actually train: logging sets and reps as you go,
 
 ### Dashboard
 - **Year heatmap** — GitHub-style grid ending at the current week, with arrows to look back at earlier years. Each workout is coloured by how hard it was, from pale yellow (Easy) through orange and red to dark red (Brutal); grey is rest.
-- **This week at a glance** — the days you trained, the week's reps and load, and how that compares with your best week at the same point; plus workout counts for the month and year.
-- **Optional weekly goal** — set one in Settings and week / month / year are measured against it, with an on-track indicator. Off by default.
+- **This week at a glance** — the days you trained, the week's reps and load, and how that compares with your best week at the same point.
+- **Goal tracking** — weekly target with week / month / year progress and an on-track indicator.
 - **Trends** — duration per week and workouts per month for the year shown.
-- **Settings** (gear icon) — weekly goal, export of everything you've logged as a CSV spreadsheet (one row per set), and sign out.
+- **Settings** (gear icon) — export of everything you've logged as a CSV spreadsheet (one row per set), and sign out.
 
 ### Platform
 - **Cross-device sync** via Supabase — log in on any phone and see all your data.

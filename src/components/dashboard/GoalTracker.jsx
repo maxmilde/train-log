@@ -9,16 +9,12 @@ const TRACK_STYLES = {
 }
 
 const fmtLoad = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)))
-const plural = (n, word) => `${n} ${word}${n !== 1 ? 's' : ''}`
 
 // The top of the Dashboard: this week (days trained, volume and how it compares),
-// then this month and this year. With a weekly goal set (Settings) the counts are
-// measured against it; without one they're plain counts.
-export default function GoalTracker({ stats, weeklyGoal, weekVolume, onOpenVolume }) {
+// this month and this year against the weekly goal, and the goal itself.
+export default function GoalTracker({ stats, weeklyGoal, weekVolume, onOpenVolume, onGoalChange }) {
   const { week, month, year } = stats
-  const hasGoal = weeklyGoal > 0
   const track = TRACK_STYLES[year.track] ?? TRACK_STYLES['on-track']
-  const monthsSoFar = new Date().getMonth() + 1
 
   return (
     <div className="px-4 py-2 space-y-3">
@@ -57,9 +53,7 @@ export default function GoalTracker({ stats, weeklyGoal, weekVolume, onOpenVolum
           })}
         </div>
         <p className="text-sm text-gray-100 mt-3 tabular-nums">
-          <span className="font-semibold">
-            {hasGoal ? `${week.done}/${weeklyGoal} workouts` : plural(week.done, 'workout')}
-          </span>
+          <span className="font-semibold">{week.done}/{weeklyGoal} workouts</span>
           {weekVolume?.totals.reps > 0 && (
             <span className="text-gray-400">
               {' · '}{weekVolume.totals.reps} reps
@@ -73,34 +67,48 @@ export default function GoalTracker({ stats, weeklyGoal, weekVolume, onOpenVolum
       {/* This month + This year side by side */}
       <div className="grid grid-cols-2 gap-3">
         <Card title="This month">
-          {hasGoal ? (
-            <>
-              <ProgressBar value={month.done} max={month.goal} />
-              <p className="text-xs text-gray-400 mt-1.5">
-                {month.done}/{month.goal} <span className="text-gray-600">({pct(month.done, month.goal)}%)</span>
-              </p>
-            </>
-          ) : (
-            <Count value={month.done} />
-          )}
+          <ProgressBar value={month.done} max={month.goal} />
+          <p className="text-xs text-gray-400 mt-1.5">
+            {month.done}/{month.goal} <span className="text-gray-600">({pct(month.done, month.goal)}%)</span>
+          </p>
         </Card>
 
         <Card title="This year">
-          {hasGoal ? (
-            <>
-              <ProgressBar value={year.done} max={year.expected} />
-              <p className="text-xs text-gray-400 mt-1.5">
-                {year.done}/{year.expected} <span className="text-gray-600">expected</span>
-              </p>
-              <div className="flex items-center gap-1 mt-1">
-                <span className={`h-1.5 w-1.5 rounded-full ${track.dot}`} />
-                <span className={`text-xs ${track.color}`}>{track.label}</span>
-              </div>
-            </>
-          ) : (
-            <Count value={year.done} note={`${Math.round((year.done / monthsSoFar) * 10) / 10} a month`} />
-          )}
+          <ProgressBar value={year.done} max={year.expected} />
+          <p className="text-xs text-gray-400 mt-1.5">
+            {year.done}/{year.expected} <span className="text-gray-600">expected</span>
+          </p>
+          <div className="flex items-center gap-1 mt-1">
+            <span className={`h-1.5 w-1.5 rounded-full ${track.dot}`} />
+            <span className={`text-xs ${track.color}`}>{track.label}</span>
+          </div>
         </Card>
+      </div>
+
+      {/* Goal setter */}
+      <div className="flex items-center justify-between bg-gray-800 rounded-xl px-4 py-3">
+        <span className="text-sm text-gray-300">Weekly goal</span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onGoalChange(Math.max(1, weeklyGoal - 1))}
+            aria-label="Fewer workouts a week"
+            className="h-8 w-8 rounded-full bg-gray-700 text-gray-100 text-lg font-bold
+                       flex items-center justify-center active:bg-gray-600"
+          >
+            −
+          </button>
+          <span className="text-lg font-bold text-green-400 w-6 text-center">{weeklyGoal}</span>
+          <button
+            type="button"
+            onClick={() => onGoalChange(Math.min(7, weeklyGoal + 1))}
+            aria-label="More workouts a week"
+            className="h-8 w-8 rounded-full bg-gray-700 text-gray-100 text-lg font-bold
+                       flex items-center justify-center active:bg-gray-600"
+          >
+            +
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -126,16 +134,6 @@ function WeekComparison({ data }) {
       ${result.kind === 'best' ? 'text-yellow-500' : good ? 'text-green-400' : 'text-gray-500'}`}>
       {result.kind === 'best' && <Trophy size={11} />}
       {text}
-    </p>
-  )
-}
-
-function Count({ value, note }) {
-  return (
-    <p className="text-gray-100 tabular-nums">
-      <span className="text-2xl font-bold">{value}</span>
-      <span className="text-xs text-gray-500 ml-1.5">workout{value !== 1 ? 's' : ''}</span>
-      {note && <span className="block text-[11px] text-gray-500 mt-0.5">{note}</span>}
     </p>
   )
 }

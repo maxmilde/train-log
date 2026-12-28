@@ -22,7 +22,7 @@ export default function DashboardPage() {
   const [currentDays, setCurrentDays] = useState([])   // this year, plus the rest of this week
   const [pastYears, setPastYears] = useState({})       // year -> days, loaded when picked
   const [firstYear, setFirstYear] = useState(thisYear)
-  const [settings, setSettings]   = useState({ weekly_goal: null })   // null = no goal
+  const [settings, setSettings]   = useState({ weekly_goal: 4 })
   const [showSettings, setShowSettings] = useState(false)
   const [loading, setLoading]     = useState(true)
   const [loadError, setLoadError] = useState(false)
@@ -42,7 +42,7 @@ export default function DashboardPage() {
       getSettings(user.id),
     ]).then(([days, cfg]) => {
       setCurrentDays(days)
-      setSettings({ weekly_goal: cfg?.weekly_goal ?? null })
+      setSettings({ weekly_goal: cfg?.weekly_goal ?? 4 })
       setLoading(false)
     }).catch(err => {
       console.error('Dashboard load error:', err)
@@ -143,14 +143,9 @@ export default function DashboardPage() {
         weeklyGoal={settings.weekly_goal}
         weekVolume={weekVolume}
         onOpenVolume={() => navigate('/library')}
+        onGoalChange={handleGoalChange}
       />
-      {showSettings && (
-        <SettingsSheet
-          weeklyGoal={settings.weekly_goal}
-          onGoalChange={handleGoalChange}
-          onClose={() => setShowSettings(false)}
-        />
-      )}
+      {showSettings && <SettingsSheet onClose={() => setShowSettings(false)} />}
 
       {/* Divider */}
       <div className="mx-4 my-3 border-t border-gray-800" />
