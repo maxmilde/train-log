@@ -3,6 +3,10 @@ import { supabase } from '../lib/supabase'
 
 const AuthContext = createContext(null)
 
+const isUnknownAccount = (error) =>
+  error?.code === 'otp_disabled' || error?.code === 'user_not_found' ||
+  /signups not allowed for otp/i.test(error?.message ?? '')
+
 export function AuthProvider({ children }) {
   const [session, setSession]         = useState(undefined) // undefined = still loading
   const [user, setUser]               = useState(null)
@@ -45,12 +49,15 @@ export function AuthProvider({ children }) {
     return () => subscription.unsubscribe()
   }, [])
 
+  // A magic link only signs in an account that exists: it never creates one (that's
+  // what Sign Up is for). An unknown email gets the same "check your email" answer as a
+  // known one, so the form can't be used to find out who has an account.
   async function signInWithMagicLink(email) {
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: { emailRedirectTo: window.location.origin }
+      options: { emailRedirectTo: window.location.origin, shouldCreateUser: false }
     })
-    if (error) throw error
+    if (error && !isUnknownAccount(error)) throw error
   }
 
   async function signInWithPassword(email, password) {
@@ -58,9 +65,16 @@ export function AuthProvider({ children }) {
     if (error) throw error
   }
 
+  // Returns true when the account still has to be confirmed from the email that was
+  // sent, false when it's signed in straight away
   async function signUp(email, password) {
-    const { error } = await supabase.auth.signUp({ email, password })
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { emailRedirectTo: window.location.origin },
+    })
     if (error) throw error
+    return !data?.session
   }
 
   async function updatePassword(newPassword) {

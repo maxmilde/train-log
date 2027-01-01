@@ -86,8 +86,12 @@ export function buildExportRows({ days, exercises, complexes, templates }) {
   return rows
 }
 
+// Text that starts with = + - or @ would be run as a formula by Excel or Sheets when the
+// file is opened (a note like "=HYPERLINK(...)"). A leading apostrophe makes it plain
+// text. Numbers are left as numbers.
 const cell = (value) => {
-  const text = value == null ? '' : String(value)
+  let text = value == null ? '' : String(value)
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 

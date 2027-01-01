@@ -173,43 +173,43 @@ ALTER TABLE workout_templates  ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "own templates" ON workout_templates;
 CREATE POLICY "own templates" ON workout_templates
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- workout_complexes
 DROP POLICY IF EXISTS "own complexes" ON workout_complexes;
 CREATE POLICY "own complexes" ON workout_complexes
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- user_settings
 DROP POLICY IF EXISTS "own settings" ON user_settings;
 CREATE POLICY "own settings" ON user_settings
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- workout_days
 DROP POLICY IF EXISTS "own days" ON workout_days;
 CREATE POLICY "own days" ON workout_days
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- workout_exercises
 DROP POLICY IF EXISTS "own exercises" ON workout_exercises;
 CREATE POLICY "own exercises" ON workout_exercises
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- exercise_sets
 DROP POLICY IF EXISTS "own sets" ON exercise_sets;
 CREATE POLICY "own sets" ON exercise_sets
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- Muscle map (also in supabase-muscle-map.sql for existing databases)
 CREATE TABLE IF NOT EXISTS exercise_muscles (
@@ -227,8 +227,8 @@ ALTER TABLE exercise_muscles ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "own exercise muscles" ON exercise_muscles;
 CREATE POLICY "own exercise muscles" ON exercise_muscles
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
 
 -- ── Auxiliary exercises, saved-workout structure, Suggest pool selection ───────
 -- Exercises and complexes below the Log's "Auxiliary" line
@@ -244,3 +244,29 @@ ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS suggest_excluded jsonb;
 -- Planks, hangs and carries are logged in seconds (exercise_sets.duration_seconds)
 -- instead of reps
 ALTER TABLE workout_exercises ADD COLUMN IF NOT EXISTS is_timed boolean NOT NULL DEFAULT false;
+
+-- ── Hardening (safe to run more than once) ────────────────────────────────────
+-- Visitors who aren't signed in get no table access at all. Row-level security
+-- already returns them nothing; this removes the permission itself.
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
+-- Signed-in users work with rows only (TRUNCATE would skip row-level security)
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLES FROM authenticated;
+
+-- Policies look the signed-in user up once per query instead of once per row
+ALTER POLICY "own settings"         ON user_settings     USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own days"             ON workout_days      USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own exercises"        ON workout_exercises USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own sets"             ON exercise_sets     USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own complexes"        ON workout_complexes USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own templates"        ON workout_templates USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+ALTER POLICY "own exercise muscles" ON exercise_muscles  USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+
+-- Indexes for the links between tables
+CREATE INDEX IF NOT EXISTS idx_workout_complexes_day     ON workout_complexes(workout_day_id);
+CREATE INDEX IF NOT EXISTS idx_workout_exercises_complex ON workout_exercises(complex_id);
+CREATE INDEX IF NOT EXISTS idx_exercise_sets_user        ON exercise_sets(user_id);
+CREATE INDEX IF NOT EXISTS idx_workout_complexes_user    ON workout_complexes(user_id);
+CREATE INDEX IF NOT EXISTS idx_workout_templates_user    ON workout_templates(user_id);

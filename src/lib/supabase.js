@@ -13,3 +13,16 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     autoRefreshToken: true,
   }
 })
+
+// What the project allows at sign-in, as Supabase publishes it:
+// { signupsOpen, confirmEmail }. null if it can't be read (the form then shows everything).
+export async function getAuthSettings() {
+  try {
+    const res = await fetch(`${supabaseUrl}/auth/v1/settings`, { headers: { apikey: supabaseAnonKey } })
+    if (!res.ok) return null
+    const settings = await res.json()
+    return { signupsOpen: !settings.disable_signup, confirmEmail: !settings.mailer_autoconfirm }
+  } catch {
+    return null
+  }
+}

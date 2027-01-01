@@ -56,7 +56,7 @@ It's designed around how people actually train: logging sets and reps as you go,
 ### Platform
 - **Cross-device sync** via Supabase — log in on any phone and see all your data.
 - **PWA** — installable and full-screen on iOS. New versions download in the background and are applied at launch, or behind an "Update" button if you're mid-session.
-- **Private by design** — every table is protected by row-level security, so your data is only ever visible to you.
+- **Private by design** — every table is protected by row-level security, so your data is only ever visible to you. The site is served with a strict Content-Security-Policy (it can only run its own code and only talk to Supabase) and can't be framed by other sites.
 
 ---
 
@@ -77,6 +77,10 @@ npm install
 3. In the dashboard → **SQL Editor** → paste the contents of `supabase-schema.sql` and click **Run**. This creates all tables, indexes, and row-level-security policies (safe to re-run).
 4. Go to **Authentication → Providers → Email** and enable email sign-in.
 5. For a public deployment, turn **off** "Allow new users to sign up" once you've created your own account (Authentication → Providers → Email) so strangers can't register.
+
+### 3b. Lock down sign-in (2 minutes, in the Supabase dashboard)
+- **Authentication → Sign In / Providers**: turn on **Confirm email**, set the minimum password length to 8 or more, and turn off **Allow new users to sign up** once everyone who should have an account has one (the app then hides its Sign Up tab).
+- **Account → Security**: turn on multi-factor authentication for your own Supabase login.
 
 ### 4. Configure environment
 ```bash

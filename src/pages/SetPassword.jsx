@@ -47,10 +47,11 @@ export default function SetPasswordPage() {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={e => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
+              placeholder="At least 8 characters"
               className="w-full rounded-xl bg-gray-800 border border-gray-700
                          px-4 py-4 text-gray-100 text-base min-h-[52px]
                          focus:outline-none focus:border-green-500"

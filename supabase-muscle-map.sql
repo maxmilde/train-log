@@ -20,5 +20,5 @@ ALTER TABLE exercise_muscles ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "own exercise muscles" ON exercise_muscles;
 CREATE POLICY "own exercise muscles" ON exercise_muscles
   FOR ALL TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);

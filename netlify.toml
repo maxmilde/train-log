@@ -6,3 +6,21 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Security headers for every response.
+# The Content-Security-Policy is the important one: the page may only run its own
+# scripts and only talk to itself and Supabase, so injected code has nowhere to load
+# from and nowhere to send data to. The app uses no inline scripts, so none are allowed.
+# ('unsafe-inline' is for styles only: charts and drag-and-drop set them on elements.)
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+    # The app can't be shown inside another site's frame (clickjacking)
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    # Device features the app never uses
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+    # A private app behind a login: keep it out of search results
+    X-Robots-Tag = "noindex, nofollow"
